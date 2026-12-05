@@ -48,18 +48,23 @@ jobs:
       - name: Read version from manifest
         id: version
         run: |
+          # manifest: version = 三段发布号（单调递增，fnOS 应用中心只认这种）
+          #           upstream_version = 上游 Transmission 版本（拉 daemon 源码用）
           APP_VERSION=$(grep "^version = " manifest | cut -d' ' -f3)
-          MANIFEST_TR=$(echo "$APP_VERSION" | cut -d'.' -f1-3)
-          # Transmission 版本：workflow_dispatch 显式指定优先，否则取 manifest 前 3 段（4.1.3.2.32 -> 4.1.3）
+          MANIFEST_TR=$(grep "^upstream_version = " manifest | cut -d' ' -f3)
+          if [ -z "${MANIFEST_TR}" ]; then
+            # 兼容还没有 upstream_version 字段的旧 manifest
+            MANIFEST_TR="${APP_VERSION%%-*}"
+          fi
+          # Transmission 版本：workflow_dispatch 显式指定优先，否则用 manifest 的上游版本
           DISPATCH_TR="${{ inputs.transmission_version }}"
           if [ -n "${DISPATCH_TR}" ]; then
             TRANSMISSION_VERSION="${DISPATCH_TR}"
           else
             TRANSMISSION_VERSION="${MANIFEST_TR}"
           fi
-          # Check if version is 3-part (e.g., 4.1.3) for release
-          VERSION_PARTS=$(echo "$APP_VERSION" | tr '.' '\n' | wc -l)
-          if [ "$VERSION_PARTS" -eq 3 ]; then
+          # 应用版本与上游版本一致时视为「跟随上游升级」，否则是适配层重打包（仅用于 job 摘要展示）
+          if [ "${APP_VERSION}" = "${MANIFEST_TR}" ]; then
             IS_RELEASE_VERSION="true"
           else
             IS_RELEASE_VERSION="false"
@@ -259,17 +264,39 @@ jobs:
 
       - name: Download fnpack
         run: |
+          # fnpack 1.3.4：支持签名打包（1.3.3 的 Windows 版有只读句柄 sync 的 bug，1.3.4 已修）
           if [ "${{ matrix.arch }}" = "amd64" ]; then
-            FNPACK_BINARY="fnpack-1.2.3-linux-amd64"
+            FNPACK_BINARY="fnpack-1.3.4-linux-amd64"
           else
-            FNPACK_BINARY="fnpack-1.2.3-linux-arm"
+            FNPACK_BINARY="fnpack-1.3.4-linux-arm"
           fi
           wget -q "https://static2.fnnas.com/fnpack/${FNPACK_BINARY}" -O fnpack
           chmod +x fnpack
 
       - name: Build .fpk package
+        env:
+          # 可选 secrets：同时提供开发者私钥与证书 PEM 时签名打包；都没有则 --nosign
+          FNPACK_KEY: ${{ secrets.FNPACK_KEY }}
+          FNPACK_CRT: ${{ secrets.FNPACK_CRT }}
         run: |
-          ./fnpack build .
+          FNPACK_SIGN_ARGS="--nosign"
+          if [ -n "${FNPACK_KEY}" ] && [ -n "${FNPACK_CRT}" ]; then
+            printf '%s\n' "${FNPACK_KEY}" > /tmp/developer.key
+            printf '%s\n' "${FNPACK_CRT}" > /tmp/developer.crt
+            if ./fnpack cert import -key /tmp/developer.key -crt /tmp/developer.crt; then
+              FNPACK_SIGN_ARGS=""
+            else
+              echo "::warning::fnpack 证书导入失败，退回未签名打包"
+            fi
+          else
+            echo "::warning::未配置 FNPACK_KEY/FNPACK_CRT，生成未签名 fpk（--nosign）；上架应用中心必须签名"
+          fi
+          # fnpack 失败时退出码不一定是非 0，统一用产物是否存在判断
+          ./fnpack build ${FNPACK_SIGN_ARGS} -d . || true
+          if [ ! -s transmission.fpk ]; then
+            echo "ERROR: fnpack 未产出 transmission.fpk"
+            exit 1
+          fi
           PACKAGE_NAME="transmission-${APP_VERSION}-${{ matrix.arch }}.fpk"
           mv transmission.fpk "${PACKAGE_NAME}"
           echo "PACKAGE_NAME=${PACKAGE_NAME}" >> $GITHUB_ENV

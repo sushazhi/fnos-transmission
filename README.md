@@ -54,8 +54,8 @@ cd fnos-transmission
 # 运行构建（默认版本，默认架构 arm64）
 python build.py
 
-# 指定应用版本
-python build.py --app-version 4.1.3.2.32
+# 指定应用版本（x.y.z-N：前三段是版本线，N 是修订号）
+python build.py --app-version 4.1.5-2
 
 # 指定架构构建（amd64）
 python build.py --arch amd64
@@ -101,6 +101,10 @@ python build.py --list-versions
 
 **构建特性**：
 - **跨平台**：一份脚本在 Windows / Linux / macOS 通用，自动检测平台并选择对应的官方 `fnpack` 构建工具
+  - 版本：统一 **fnpack 1.3.4**（支持签名打包；1.3.3 的 Windows 版本打包收尾会 `sync` 只读句柄而必失败，1.3.4 已修复，Windows/Linux/macOS 均已实测可出包）
+  - 版本号：`x.y.z-N`（前三段是版本线，N 是同一版本线下的修订号），上游 Transmission 版本单独记在 `manifest` 的 `upstream_version` 字段。`-N` 是 fnpack 1.3.x 原生接受的形态，**可以正常签名**；四段写法（`4.1.4.1`）会被 fnpack 拒绝，只能打包后改写（未签名）
+  - 签名：1.3.x 起 `build` 默认用已导入的开发者证书签名；本机没导入证书时 `build.py` 自动退回 `--nosign` 产出**未签名包**（仅本地调试，上架应用中心必须签名）
+  - 回退旧工具：`FNPACK_VERSION=1.2.3`（签名开关会自动适配：1.2.3 不认 `--nosign`）
 - **WebUI 内嵌**：多种来源，按优先级 `--seedark-src` > `--webui-binary` > 本地 `../SeedArk` 自动检测 > release 下载
   - **本地源码构建**（默认，检测到 `../SeedArk`）：在源码目录内执行 `pnpm install --frozen-lockfile` → `pnpm build` → 产物复制到 `backend/web/dist`，再 `CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath ./cmd/server` 交叉编译，与 SeedArk 官方 Dockerfile 流程一致；需 Go 与 pnpm 11+
   - **release 下载**（无本地源码时回退，或 `--seedark-release` 强制）：从 [SeedArk](https://github.com/sushazhi/SeedArk) 最新 release 下载对应架构的 `seedark` 单二进制（Go + React 内嵌前端），以原名放入 `app/bin/`，无需本地 Go/Node 工具链
@@ -110,6 +114,38 @@ python build.py --list-versions
 - **加速源地址表分两处、各管一段**：**构建期下载**（daemon / SeedArk / fpk 资产）用 [`tools/gh_mirror.py`](tools/gh_mirror.py) 的 `MIRRORS`；**应用内一键更新**由面板自己维护（SeedArk `update.go` 的 `UpdateMirrors` 内置常量，按运行时健康度动态排序）。因此本仓库不再往 fpk 里打包「加速源清单」文件；改地址时两处都要改
 - 构建产物输出到项目根目录：`transmission-<版本>-<架构>.fpk`
 
+### 版本号规则（fnOS 比较行为实测）
+
+应用中心判定「能否升级」的规则：**先按 `.` 比前三段数值，前三段相同再比 `-N`（N 默认 0）**。在真机上用 `fnos-cli app install-fpk --dry-run` 实测：
+
+| 已安装 | 候选版本 | `canUpgrade` |
+|---|---|---|
+| `agent2api 3.6.1-1` | `3.6.1-2` | ✅ true（`-N` 之间按数值比较） |
+| `agent2api 3.6.1-1` | `3.6.1-10` | ✅ true（不是字符串比较） |
+| `agent2api 3.6.1-1` | `3.6.1-0` / `3.6.1` | ❌ false（无后缀 = 修订 0） |
+| `transmission 4.1.4.1.9` | `4.1.4-2` / `4.1.4-9` | ❌ false（前三段 4.1.4 < 4.1.4.1.9） |
+| `transmission 4.1.4.1.9` | `4.1.5` / `4.1.5-1` | ✅ true |
+| `transmission 4.1.4.1.9` | `4.1.4.1.10` | ✅ true（五段按数值比较） |
+
+所以发版策略是：**从 `4.1.5-1` 起步**（前三段越过历史 `4.1.4.1.x`），之后每次发版只递增 N：`4.1.5-2`、`4.1.5-3`…；上游跳到更大的版本线时用 `4.2.0-1` 这种形态。上游版本始终写在 `manifest` 的 `upstream_version`，`build.py` 和 CI 用它拉对应版本的 daemon。
+
+历史四/五段版本（`4.1.4.1`、`4.1.4.1.9`）只存在于旧包；四段写法 fnpack 1.3.x 不再接受，需要时只能「三段打包 + 打包后回写」（`build.py` 支持，但产物必须 `--nosign`）。
+
+### 签名打包（上架应用中心必须）
+
+```bash
+# 1) 导入官方开发者中心签发的证书（首次需同时给私钥和证书；换证书只给 -crt）
+fnpack cert import -key ./developer.key -crt ./developer.crt
+fnpack cert status            # 确认有效期与指纹
+
+# 2) 直接打包：build.py 检测到证书后就不再传 --nosign，fnpack 自动签名
+python build.py
+```
+
+- 签名包里会多出 `META-INF/signature.json`、`META-INF/checksums.json`、`META-INF/developer.crt`（由 fnpack 生成，不要手工改包）
+- CI 出签名包：仓库 Secrets 配 `FNPACK_KEY`（私钥 PEM）+ `FNPACK_CRT`（证书 PEM），workflow 会先 `fnpack cert import` 再打包；缺任一个会退回 `--nosign` 并输出 warning
+- `--nosign` 的包只能本地调试验证，不能提交上架；私钥不要提交进仓库，也不要打进 fpk
+
 ### 本地构建常见坑（已内置自动处理）
 
 | 现象 | 原因 | build.py 的处理 |
@@ -117,6 +153,10 @@ python build.py --list-versions
 | `未找到 pnpm` | pnpm 不在 PATH（例如只有工具自带的 Node 运行时） | 自动探测 PATH → 全局 npm → corepack → `~/.dsh/dsh-runtimes/*/dependencies/{node,pnpm}`；也可 `--pnpm` / `SEEDARK_PNPM` 显式指定 |
 | `'node' 不是内部或外部命令`（pnpm build 阶段失败） | 走「node + `pnpm.mjs`」方式时 node 不在 PATH，而 `pnpm build` 会再起一层 shell 执行 `vite build` | 自动把 node 所在目录补进子进程 PATH |
 | fnpack 报 `Create tmp dir ...: Access is denied` / 打包中途 `open ...: Access is denied` | 进程默认临时目录受限，或缓存下来的 fnpack 二进制副本有问题 | 依次重试：默认临时目录 → 构建目录**之外**的独立临时目录（`.fnpack-scratch/`）→ fnpack 逐字节新副本；日志会打印第几次尝试成功 |
+| fnpack 1.3.3 报 `Compress ...: sync ...: Access is denied` | 1.3.3 的 Windows 构建在打包收尾 `sync` 只读句柄，Windows 的 `FlushFileBuffers` 对只读句柄返回 `ERROR_ACCESS_DENIED`（上游 bug，与证书无关） | 升级到 fnpack 1.3.4（已修复） |
+| fnpack 报 `Invalid version "4.1.4.1". Expected format: x.y.z[-r]` | 1.3.x 把 manifest 版本号收紧为 `x.y.z` / `x.y.z-<整数>` | 发版版本号已改为三段递增（`4.1.5`），`build.py` 会在打包前校验并给出提示 |
+| 应用中心不把新包识别为新版本 | `x.y.z-N` 的 `-N` 在 fnOS 里按预发布处理，不会大于 `x.y.z.N`；四段版本又被 fnpack 拒绝 | 用三段 `x.y.z` 并把第三段 +1（实测结论见「版本号规则」） |
+| fnpack 1.3.x 报 `Packing failed. Developer certificate is not configured.` | 1.3.x 起打包默认签名，本地没导入开发者证书 | 自动退回 `--nosign`；要正式签名先 `fnpack cert import -key developer.key -crt developer.crt` |
 | 日志里出现乱码或 `UnicodeEncodeError` | Windows 控制台 GBK 编码 | stdout 以 `errors="replace"` 打开，不再因编码中断构建 |
 
 > ⚠️ 手动调用 fnpack 时注意：fnpack 会把打包目录整体拷进临时目录，所以临时目录（`TEMP`/`TMP`）**绝不能落在打包目录 `.local-build/` 内**，否则会自我递归复制把磁盘塞满。
@@ -126,7 +166,7 @@ python build.py --list-versions
 GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64** / **amd64** 双架构构建并发布：
 
 - **musl 静态编译** transmission-daemon（Alpine 容器内全静态编译），产物上传至 `v<版本>` release；同名资产已存在时直接复用，手动触发时可勾选 `force_rebuild` 强制重编
-- **fpk 打包**：下载 SeedArk 最新 release → 组装应用结构 → `fnpack` 打包 → 上传 artifacts；打 `v*` tag 时自动发布 release（含 fpk）
+- **fpk 打包**：下载 SeedArk 最新 release → 组装应用结构 → `fnpack`（1.3.4）打包 → 上传 artifacts；打 `v*` tag 时自动发布 release（含 fpk）。仓库 secrets 里同时配置 `FNPACK_KEY` / `FNPACK_CRT`（开发者私钥与证书 PEM）就签名打包，否则 `--nosign` 出未签名包并打 warning（上架应用中心必须签名）
 - **下载也走加速**：复用 daemon 资产与 SeedArk 产物同样按加速源轮转，并用 `file` 校验确认为 ELF/tar.gz 才接受
 - 触发方式：推送 `v*` tag、手动触发（workflow_dispatch）
 - 产物位置：[Releases](https://github.com/sushazhi/fnos-transmission/releases)、CI 运行页面 artifacts
@@ -138,10 +178,10 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 | 上游情况 | 动作 |
 |----------|------|
-| **有新版本** | 改 `manifest`（`version` = 上游版本 + 修订号 `0`，`changelog` **只保留最新版本这一条**）与 README 版本标注 → 提交 `main` → 打 tag `v<版本>` → 派发 `build-and-release.yml` 构建并发布 |
+| **有新版本** | 改 `manifest`（`version` = `x.y.z-N`、`upstream_version` = 上游版本，`changelog` **只保留最新版本这一条**）与 README 版本标注 → 提交 `main` → 打 tag `v<版本>` → 派发 `build-and-release.yml` 构建并发布 |
 | **无新版本** | 不改任何文件、不提交、不打 tag、不构建，直接跳过 |
 
-版本号规则：`上游版本.适配层修订号`。上游出 `4.1.4` 时自动变为 `4.1.4.0`；上游未变但要重打时（手动勾选 `force`）修订号 +1，如 `4.1.3.5`。
+版本号规则：`x.y.z-N`，前三段是版本线、N 是修订号（fnOS 先比前三段、相同再比 N）。上游出 `4.1.5` 时：若该版本线大于当前前三段就用 `4.1.6-1`（或 `4.2.0-1` 等），否则修订号 +1（如 `4.1.5-2`）；上游没变但要重打（手动勾选 `force`）时同样修订号 +1。
 
 - **为什么「月末」用 `28-31` + 运行时判定**：GitHub Actions 的 cron 来自 POSIX cron 实现，`L`（月末）这类扩展没有被官方文档列为受支持字段，最坏情况是静默不触发。因此用确定受支持的 `28-31` 窗口，再在 job 里判一次「明天是不是 1 号」——等价于「今天是本月最后一天」，28/29/30/31 四种月份长度全覆盖。
 - **为什么是独立 workflow**：GitHub 规定「用内置 `GITHUB_TOKEN` 推送 tag 不会触发其它 workflow」（防递归）。所以「定时检查 → push tag → 由 tag 触发构建」走不通，必须显式 `gh workflow run` 派发；只有 `workflow_dispatch` / `repository_dispatch` 被排除在该规则之外。
@@ -158,7 +198,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 | 文件 | 说明 |
 |------|------|
-| `transmission-<版本>-<架构>.fpk` | fnOS 安装包（如 `transmission-4.1.3.2-arm64.fpk`） |
+| `transmission-<版本>-<架构>.fpk` | fnOS 安装包（如 `transmission-4.1.5-arm64.fpk`） |
 | `.local-build/` | 构建缓存目录（daemon / fnpack，可删除） |
 
 ---

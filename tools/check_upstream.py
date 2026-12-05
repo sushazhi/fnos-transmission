@@ -8,11 +8,11 @@ releases/download/v<版本> 取源码，在 Alpine 容器里 musl 全静态编�
 所以「升级上游」在本仓库里等价于「改几个数字」，而不是「合并上游 diff」。改动点少，
 但互相关联，漏掉任何一处都会留下不一致的产物：
 
-  1. manifest  version    —— x.y.z.N；x.y.z 必须等于上游版本，N 是适配层修订号
-  2. manifest  changelog  —— 版本说明（同时是 Release notes 的来源）；
-                             **只保留最新版本那一条**，旧版本条目每次都会被丢掉
-  3. README.md 徽章        —— badge/Transmission-x.y.z-blue
-  4. README.md 开源项目表  —— 「| [Transmission](...) | x.y.z | ...」那一行
+  1. manifest  version          —— x.y.z（三段递增的发布号）；上游版本单独记在 upstream_version
+  2. manifest  changelog        —— 版本说明（同时是 Release notes 的来源）；
+                                  **只保留最新版本那一条**，旧版本条目每次都会被丢掉
+  3. README.md 徽章             —— badge/Transmission-x.y.z-blue
+  4. README.md 开源项目表       —— 「| [Transmission](...) | x.y.z | ...」那一行
 
 3/4 漏改不会让构建失败，但 CI 打包的是仓库根目录，README.md 会进 fpk，于是
 「随包分发的文档写着一个过时的上游版本号」—— 属于静默失真。所以本脚本对这两处
@@ -21,9 +21,14 @@ releases/download/v<版本> 取源码，在 Alpine 容器里 musl 全静态编�
 
 版本号规则
 ----------
-    上游 4.1.3 + 适配层第 4 次修订  ->  4.1.3.4
-    上游发新版本 4.1.4              ->  4.1.4.0（修订号归零）
-    上游没变但要重打包（--force）    ->  4.1.3.5（修订号 +1）
+    上游 4.1.4，首次适配            ->  4.1.5-1（前三段必须越过历史 4.1.4.1.x）
+    上游没变但要重打包（--force）    ->  4.1.5-2（修订号 +1）
+    上游发布 4.1.5                  ->  4.1.5-2（该版本线已被占用，修订号 +1）
+    上游跳到 4.2.0                  ->  4.2.0-1（前三段更大，直接用）
+
+    为什么用 `x.y.z-N`：fnOS 实测把 -N 当第 4 段比较（先比前三段数值，相同再比 N，
+    N 默认 0），所以 4.1.5-2 > 4.1.5-1 成立；而四段写法（4.1.4.1）会被 fnpack 1.3.x
+    直接拒绝。`-N` 是 fnpack 原生接受的形态，不需要打包后改写，因此**可以正常签名**。
 
 用法
 ----
@@ -56,6 +61,14 @@ TAGS_API = "https://api.github.com/repos/%s/tags?per_page=100" % UPSTREAM_REPO
 # 上游 tag 形态：4.1.3 / v4.1.3。带后缀的（4.1.4-beta.1）一律不认 ——
 # 自动流水线只跟正式版本，预发布要不要跟由人决定。
 VER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+# manifest 的应用版本号：x.y.z 或 x.y.z-N（N 为同一版本线下的修订号）。
+# fnOS 侧实测比较规则：先比前三段，相同再比 -N（默认 0），因此 4.1.5-2 > 4.1.5-1。
+# 旧四段版本 4.1.4.1.x 会被 fnpack 1.3.x 拒绝，也不再使用。
+APP_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-(\d+))?$")
+
+# changelog 里的版本条目标识：<br>v4.1.5（兼容历史的 <br>v4.1.4-2 / <br>v4.1.3.4 形态）
+CHANGELOG_ENTRY_RE = r"<br>v\d+\.\d+\.\d+(?:[.-]\d+)?"
 
 # changelog 的裁剪策略：**只保留最新版本的那一条条目**，旧版本条目一律丢弃。
 #
@@ -178,23 +191,33 @@ def manifest_version(text):
     return m.group(1)
 
 
-def split_app_version(s):
-    """把应用版本拆成 (上游三元组, 适配层修订号)。
+def manifest_upstream(text):
+    """读 manifest 的 upstream_version；没有该字段时返回 None。
 
-    只接受 3 段（4.1.3）或 4 段（4.1.3.4）全数字形态；其它形态直接报错，
-    不要猜 —— 猜错会写出一个既不是上游版本、也无法与 tag 对应的号。
+    应用版本第三段是发布号，可能与上游 patch 不一致，所以上游版本单独记一个字段，
+    构建 workflow 拉 daemon 源码时用它（而不是从应用版本硬拆）。
     """
-    parts = s.split(".")
-    if len(parts) not in (3, 4) or not all(p.isdigit() for p in parts):
+    m = re.search(r"(?m)^upstream_version\s*=\s*(\S+)\s*$", text)
+    return m.group(1) if m else None
+
+
+def split_app_version(s):
+    """把应用版本拆成 (前三段三元组, 修订号 N)。
+
+    接受 `x.y.z`（N=0）或 `x.y.z-N`。fnOS 实测把 -N 当第 4 段比较：先比前三段，
+    相同再比 N，所以同一基线内递增 N 就能被识别为升级。
+    """
+    m = APP_VERSION_RE.match(s)
+    if not m:
         raise SystemExit(
-            "ERROR: manifest 的 version=%r 不是 3 段或 4 段全数字形态，无法自动推算"
-            "（期望形如 4.1.3 或 4.1.3.4）。\n"
-            "       这是**故意**不猜：猜错会写出一个既不对应上游、也无法与 tag 对应的版本号。\n"
-            "       处理方式：把 manifest 的 version 改成「上游 x.y.z + 适配层修订号 N」形态"
-            "（如 4.1.4.0），再手动 workflow_dispatch 重跑本 workflow。" % s)
-    up = tuple(int(x) for x in parts[:3])
-    rev = int(parts[3]) if len(parts) == 4 else 0
-    return up, rev
+            "ERROR: manifest 的 version=%r 不是 x.y.z 或 x.y.z-N 形态，无法自动推算"
+            "（期望形如 4.1.5-1）。\n"
+            "       四段 4.1.4.1 会被 fnpack 1.3.x 拒绝。\n"
+            "       处理方式：把 manifest 的 version 改成「x.y.z-N」形态，"
+            "上游版本写进 upstream_version 字段，再手动 workflow_dispatch 重跑本 workflow。" % s)
+    base = tuple(int(x) for x in m.groups()[:3])
+    rev = int(m.group(4) or 0)
+    return base, rev
 
 
 def split_lines_keepends(text):
@@ -227,18 +250,34 @@ def set_manifest_key(text, key, value):
     return "".join(lines)
 
 
+def upsert_manifest_key(text, key, value):
+    """有则改写、无则在 version 行后插入（upstream_version 用，兼容老 manifest）。"""
+    if re.search(r"(?m)^%s\s*=" % re.escape(key), text):
+        return set_manifest_key(text, key, value)
+    lines = split_lines_keepends(text)
+    for i, line in enumerate(lines):
+        m = MANIFEST_LINE_RE.match(line.rstrip("\r\n"))
+        if not m or m.group("key") != "version":
+            continue
+        eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "\n")
+        lines.insert(i + 1, "%s = %s%s" % (key, value, eol))
+        log("  manifest: 新增 %s = %s" % (key, value))
+        return "".join(lines)
+    raise SystemExit("ERROR: manifest 里没有 version 行，无法插入 %s" % key)
+
+
 def split_changelog(value):
     """把 changelog 拆成 (抬头, [版本条目...])。
 
-    现网形态：`更新日志<br>v4.1.3.4:<br>1. …<br>2. …`
-    条目边界 = `<br>` 后面紧跟 `v<数字>.<数字>.<数字>`。
+    现网形态：`更新日志<br>v4.1.4-2:<br>1. …<br>2. …`
+    条目边界 = `<br>` 后面紧跟 `v<数字>.<数字>.<数字>[-<数字>]`。
     """
-    m = re.search(r"<br>v\d+\.\d+\.\d+", value)
+    m = re.search(CHANGELOG_ENTRY_RE, value)
     if not m:
         return value, []
     head = value[: m.start()]
     rest = value[m.start():]
-    entries = [e for e in re.split(r"(?=<br>v\d+\.\d+\.\d+)", rest) if e.strip()]
+    entries = [e for e in re.split("(?=%s)" % CHANGELOG_ENTRY_RE, rest) if e.strip()]
     return head, entries
 
 
@@ -252,7 +291,7 @@ def make_changelog_entry(app_version, upstream_version, is_new_upstream):
         ]
     else:
         items = [
-            "按当前上游 %s 重新打包发布（适配层修订号 +1），daemon 与面板沿用同一上游版本"
+            "按当前上游 %s 重新打包发布（发布号 +1），daemon 与面板沿用同一上游版本"
             % upstream_version,
             "本条目由 GitHub Actions 手动强制触发（--force）",
         ]
@@ -295,6 +334,7 @@ def bump_manifest(text, app_version, upstream_version, is_new_upstream):
         # version 没变 —— 不产生新条目。但仍然把 changelog 裁成「只留最新一条」：
         # 历史上累加出来的旧条目不该继续留在包里（应用中心的更新说明只讲最新版本）。
         # 解析不出条目时保持原值不动，不做没有依据的删改。
+        text = upsert_manifest_key(text, "upstream_version", upstream_version)
         if len(entries) <= 1:
             log("  manifest: version 已是 %s，changelog 保持不变" % app_version)
             return text, False
@@ -309,9 +349,10 @@ def bump_manifest(text, app_version, upstream_version, is_new_upstream):
     value = join_changelog(head, [entry])
 
     text = set_manifest_key(text, "version", app_version)
+    text = upsert_manifest_key(text, "upstream_version", upstream_version)
     text = set_manifest_key(text, "changelog", value)
-    log("  manifest: version %s -> %s，changelog 只保留最新条目（丢弃旧条目 %d 条）"
-        % (cur, app_version, len(entries)))
+    log("  manifest: version %s -> %s（上游 %s），changelog 只保留最新条目（丢弃旧条目 %d 条）"
+        % (cur, app_version, upstream_version, len(entries)))
     return text, True
 
 
@@ -376,13 +417,22 @@ def main():
 
     manifest_text = read_text(MANIFEST_PATH)
     readme_text = read_text(README_PATH)
-    cur_app = manifest_version(manifest_text)
-    cur_up, cur_rev = split_app_version(cur_app)
+    cur_app_s = manifest_version(manifest_text)
+    cur_base, cur_rev = split_app_version(cur_app_s)
+    up_recorded = manifest_upstream(manifest_text)
+    if up_recorded:
+        cur_up = parse_ver(up_recorded)
+        if not cur_up:
+            raise SystemExit(
+                "ERROR: manifest 的 upstream_version=%r 不是合法版本号（期望 x.y.z）" % up_recorded)
+    else:
+        cur_up = cur_base
+        log(" 注意：manifest 缺少 upstream_version 字段，暂按应用版本 %s 当上游版本" % cur_app_s)
 
     log("=" * 56)
     log(" 上游版本检查 - Transmission for fnOS")
     log(" 上游仓库  : %s" % UPSTREAM_REPO)
-    log(" 当前版本  : %s（上游 %s + 适配层修订 %d）" % (cur_app, ver_str(cur_up), cur_rev))
+    log(" 当前版本  : %s（上游 %s）" % (cur_app_s, ver_str(cur_up)))
     log("=" * 56)
 
     if want:
@@ -422,12 +472,18 @@ def main():
     newer = latest > cur_up
     update = newer or force
 
+    # 应用版本必须严格大于已发布版本（fnOS 实测：先比前三段，相同再比 -N）：
+    #   上游新版本的前三段更大 -> 用上游版本 + 修订 1（4.1.6-1）
+    #   否则（上游没变 / 上游版本线已被当前基线占用）-> 修订号 +1（4.1.5-2）
     if newer:
-        app_version = "%s.0" % ver_str(latest)
+        if latest > cur_base:
+            app_version = "%s-1" % ver_str(latest)
+        else:
+            app_version = "%s-%d" % (ver_str(cur_base), cur_rev + 1)
     elif force:
-        app_version = "%s.%d" % (ver_str(cur_up), cur_rev + 1)
+        app_version = "%s-%d" % (ver_str(cur_base), cur_rev + 1)
     else:
-        app_version = cur_app
+        app_version = cur_app_s
     tag = "v%s" % app_version
 
     if newer:

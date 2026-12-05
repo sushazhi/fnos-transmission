@@ -3,7 +3,7 @@
 build.py - Transmission for fnOS 统一打包脚本（跨平台，替代 build.ps1）
 
 用法:
-    python build.py [--app-version 4.1.3.2.1] [--transmission-version 4.1.3] [--arch arm64|amd64]
+    python build.py [--app-version 4.1.5] [--transmission-version 4.1.4] [--arch arm64|amd64]
     python build.py --seedark-src ../SeedArk             # 从本地 SeedArk 源码构建 WebUI
     python build.py --seedark-src ../SeedArk --skip-frontend   # 复用已构建的前端产物
     python build.py --pnpm /path/to/pnpm.mjs             # pnpm 不在 PATH 时显式指定
@@ -17,19 +17,39 @@ build.py - Transmission for fnOS 统一打包脚本（跨平台，替代 build.p
     - 也可用 --seedark-src 指定其他源码目录，或 --webui-binary 指定预编译二进制
 """
 import argparse
+import gzip
+import hashlib
+import io
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.request
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 BUILD_DIR = os.path.join(PROJECT_DIR, ".local-build")
 MANIFEST_FILE = os.path.join(PROJECT_DIR, "manifest")
 
-FNPACK_BASE = "https://static2.fnnas.com/fnpack/fnpack-1.2.3"
+# 官方 fnpack 下载前缀，完整文件名为 fnpack-<版本>-<平台>-<架构>
+FNPACK_BASE = "https://static2.fnnas.com/fnpack/fnpack"
+
+# fnpack 版本策略（官方 1.3.4，2026-12-03 发布）：
+#   1.3.x 起打包默认对 .fpk 签名：没导入开发者证书时 build 直接失败，必须 --nosign
+#   （见 fnpack_build_flags）；1.2.3 没有签名功能。
+#   1.3.3 的 Windows 版打包收尾会 sync 一个只读句柄（Windows FlushFileBuffers 对只读
+#   句柄一律 ERROR_ACCESS_DENIED），必然报 `Compress ...: sync ...: Access is denied`；
+#   1.3.4 已修复，Windows/Linux/macOS 均可正常打包（已实测）。
+#   1.3.x 的版本校验只接受 x.y.z / x.y.z-<整数>。fnOS 侧实测的版本比较规则是：
+#   先比前三段数值，前三段相同再比 `-N`（N 默认 0）——即 4.1.5-2 > 4.1.5-1，
+#   但 4.1.4-x 永远小于历史遗留的 4.1.4.1.9（前三段更小）。因此发版用 4.1.5-1 起步，
+#   之后只递增 -N，既能被识别为升级、又能正常签名（不需要打包后改写）。
+#   多段版本（4.1.4.1.10）仍支持，但要走「打包后回写」，只能出未签名包。
+#   需要回退旧版 fnpack 时设环境变量 FNPACK_VERSION（如 FNPACK_VERSION=1.2.3）。
+FNPACK_VERSION_DEFAULT = "1.3.4"
 TRANSMISSION_RELEASES_URL = "https://api.github.com/repos/transmission/transmission/releases"
 GITHUB_RELEASES_URL = "https://github.com/sushazhi/fnos-transmission/releases/download"
 
@@ -86,8 +106,16 @@ def get_platform_arch():
     return "amd64"
 
 
+def get_fnpack_version():
+    """返回要使用的 fnpack 版本，FNPACK_VERSION 环境变量优先。"""
+    override = os.environ.get("FNPACK_VERSION", "").strip()
+    if override:
+        return override
+    return FNPACK_VERSION_DEFAULT
+
+
 def get_fnpack_url():
-    """根据开发机平台返回 fnpack 下载地址，覆盖 Windows/Linux/macOS。
+    """根据开发机平台与 fnpack 版本返回下载地址，覆盖 Windows/Linux/macOS。
 
     注意：构建工具 fnpack 必须用【当前开发机】的平台，而非目标应用平台，
     因此这里用 get_platform() + get_platform_arch() 自动检测开发机。
@@ -101,7 +129,7 @@ def get_fnpack_url():
     else:  # linux
         # Linux arm64 官方文件名为 linux-arm
         fnpack_arch = "arm" if get_platform_arch() == "arm64" else "amd64"
-    return f"{FNPACK_BASE}-{plat}-{fnpack_arch}"
+    return f"{FNPACK_BASE}-{get_fnpack_version()}-{plat}-{fnpack_arch}"
 
 
 def download_proxy(url, out_file, description, proxy=True, expected_sha256="",
@@ -171,13 +199,114 @@ def _digest_hex(raw):
     return hexsum
 
 
-def read_manifest_version():
+def read_manifest_key(key):
+    """读取 manifest 里的单行 key = value，读不到返回空串。"""
     with open(MANIFEST_FILE, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
-            if line.startswith("version"):
-                return line.split("=", 1)[1].strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == key:
+                return v.strip()
     return ""
+
+
+def read_manifest_version():
+    return read_manifest_key("version")
+
+
+# 版本号形态：
+#   三段 x.y.z（fnpack 1.3.x 推荐，可签名）
+#   多段 x.y.z[.w...]（fnOS 认、但 fnpack 1.3.x 会拒绝，只能 1.2.x 打包且不能签名）
+#   带 -N 的 x.y.z-N（fnpack 认，但 fnOS 不当作 x.y.z.w 的升级）
+APP_VERSION_RE = re.compile(r"^(\d+\.\d+\.\d+)((?:\.\d+)+)?(?:-(\d+))?$")
+
+
+def split_app_version(app_version):
+    """把应用版本拆成 (前 3 段, 多段后缀, -N 修订号)，格式不合法返回 None。
+
+    例：4.1.5 -> ("4.1.5", "", 0)；4.1.4.1.10 -> ("4.1.4", ".1.10", 0)；4.1.4-2 -> ("4.1.4", "", 2)。
+    """
+    m = APP_VERSION_RE.match((app_version or "").strip())
+    if not m:
+        return None
+    return m.group(1), (m.group(2) or ""), int(m.group(3) or 0)
+
+
+# fnpack 1.3.x 接受的版本形态：x.y.z 或 x.y.z-<整数>
+FNPACK_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-\d+)?$")
+
+
+def fnpack_manifest_version(app_version):
+    """返回 (交给 fnpack 的 manifest.version, 是否需要打包后写回完整版本)。
+
+    fnpack 1.3.4 的版本校验只接受 `x.y.z[-r]`，四/五段版本（4.1.4.1.10）会被直接拒绝：
+        Error: Packing failed. Invalid version "4.1.4.1.10"
+    而 fnOS 应用中心本身认多段版本号（实测 canUpgrade 正常）。
+    折中做法（与 sushazhi/fnos-mihomo 一致）：交给 fnpack 的 manifest 写前三段，
+    打包成功后再把**完整版本**写回包内 manifest（见 rewrite_fpk_version）。
+    """
+    v = (app_version or "").strip()
+    if FNPACK_VERSION_RE.match(v):
+        return v, False
+    m = re.match(r"^(\d+\.\d+\.\d+)((?:\.\d+)+)$", v)
+    if m:
+        return m.group(1), True
+    return None, False
+
+
+def rewrite_fpk_version(fpk_path, full_version, log=log):
+    """把 .fpk 内 manifest 的 version 改写成完整版本（fnpack 只收三段）。
+
+    只替换 manifest 这一项，不动 app.tgz —— 因此 manifest 里的 checksum（app.tgz 的 md5）
+    仍然有效；重打包时保留各成员的模式/时间戳。返回 (ok, error)。
+    """
+    with gzip.open(fpk_path, "rb") as f:
+        raw = f.read()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as t:
+        members = t.getmembers()
+        man = next((m for m in members if m.name == "manifest"), None)
+        if man is None:
+            return False, "fpk 内没有 manifest"
+        text = t.extractfile(man).read().decode("utf-8")
+        new_text = re.sub(r"(?m)^version\s*=\s*.*$", "version = %s" % full_version, text, count=1)
+        if new_text == text:
+            return True, ""
+
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as dst:
+            for m in members:
+                data = t.extractfile(m).read() if m.isreg() else None
+                if m.name == "manifest":
+                    data = new_text.encode("utf-8")
+                nt = tarfile.TarInfo(m.name)
+                nt.type = m.type
+                nt.mode = m.mode
+                nt.mtime = m.mtime
+                nt.uid, nt.gid = m.uid, m.gid
+                nt.uname, nt.gname = m.uname, m.gname
+                nt.linkname = m.linkname
+                nt.size = len(data) if data is not None else 0
+                dst.addfile(nt, io.BytesIO(data) if data is not None else None)
+        payload = out.getvalue()
+
+    with gzip.open(fpk_path, "wb") as f:
+        f.write(payload)
+
+    # 自检：版本与 checksum 必须自洽
+    with gzip.open(fpk_path, "rb") as f:
+        raw2 = f.read()
+    with tarfile.open(fileobj=io.BytesIO(raw2), mode="r:") as t:
+        got = t.extractfile("manifest").read().decode("utf-8")
+        app_bytes = t.extractfile("app.tgz").read()
+    got_ver = re.search(r"(?m)^version\s*=\s*(.*)$", got)
+    got_ck = re.search(r"(?m)^checksum\s*=\s*(\S+)$", got)
+    if not got_ver or got_ver.group(1).strip() != full_version:
+        return False, "写回后 manifest.version 校验失败"
+    if got_ck and hashlib.md5(app_bytes).hexdigest() != got_ck.group(1):
+        return False, "manifest.checksum 与 app.tgz 不一致"
+    return True, ""
 
 
 def copy_tree(src, dst):
@@ -351,7 +480,42 @@ def _byte_copy(src, dst):
         shutil.copyfileobj(f, out, 1024 * 1024)
 
 
-def run_fnpack(fnpack_path, build_dir, log=log):
+def fnpack_build_flags(fnpack_path, force_nosign=False):
+    """返回 `fnpack build` 需要的额外参数（主要是签名开关）。
+
+    fnpack 1.3.x 起打包默认签名：本地没导入开发者证书（fnpack cert import）时
+    build 会以 `Packing failed. Developer certificate is not configured.` 失败，
+    此时退回 `--nosign` 产出未签名包（本地安装/自建分发可用；应用中心上架需正式签名）。
+    1.2.x 没有签名功能，也不认 --nosign，因此返回空列表。
+
+    force_nosign=True：多段版本号需要在打包后改写 manifest（签名会失效），
+    所以不管有没有证书都必须 --nosign。
+    """
+    def _run(*args):
+        try:
+            proc = subprocess.run([fnpack_path, *args], capture_output=True, text=True, timeout=60)
+            return ((proc.stdout or "") + (proc.stderr or "")).lower()
+        except Exception:
+            return ""
+
+    # 用 --nosign 是否存在判断是否带签名功能（1.3.x 起才有）
+    if "nosign" not in _run("build", "--help"):
+        return []
+
+    if force_nosign:
+        log("  多段版本号需打包后改写 manifest → 使用 --nosign（不签名）", "yellow")
+        return ["--nosign"]
+
+    status = _run("cert", "status")
+    if not status.strip() or "not configured" in status or "missing" in status:
+        log("  未配置开发者证书（可用 fnpack cert import 导入）→ 使用 --nosign 生成未签名包", "yellow")
+        return ["--nosign"]
+
+    log("  检测到开发者证书 → 打包将使用该证书签名", "green")
+    return []
+
+
+def run_fnpack(fnpack_path, build_dir, flags=(), log=log):
     """跑 fnpack 打包，并在临时目录 / 二进制副本出问题时自动换招重试。
 
     实测两类环境问题（都在 Windows 上复现过，报错都是 "Access is denied"）：
@@ -394,7 +558,7 @@ def run_fnpack(fnpack_path, build_dir, log=log):
         old_cwd = os.getcwd()
         os.chdir(abs_build)
         try:
-            proc = subprocess.run([exe, "build", "."], capture_output=True, env=env)
+            proc = subprocess.run([exe, "build", *flags, "."], capture_output=True, env=env)
         finally:
             os.chdir(old_cwd)
 
@@ -405,6 +569,10 @@ def run_fnpack(fnpack_path, build_dir, log=log):
 
         err = _tail(proc, n=800)
         log(f"    失败: {err.strip().splitlines()[-1][:200] if err.strip() else '无输出'}", "yellow")
+        # 版本号格式不兼容属于确定性失败，重试只是白拷一遍打包目录，直接给出结论
+        if "invalid version" in err.lower():
+            log("    fnpack 1.3.x 只接受 x.y.z / x.y.z-<整数> 版本号，当前 manifest 版本号不兼容（详见 README）", "red")
+            return False, err
     return False, err
 
 
@@ -506,11 +674,28 @@ def main():
         sys.exit(1)
 
     app_version = args.app_version.strip() or manifest_version
+    parsed = split_app_version(app_version)
+    if not parsed:
+        log(f"ERROR: 应用版本号 {app_version!r} 不合法", "red")
+        log("       支持 x.y.z（fnpack 1.3.x，可签名）、x.y.z.w[...]（多段，需 fnpack 1.2.x、不签名）、"
+            "x.y.z-N（fnOS 不当作升级）", "red")
+        sys.exit(1)
+    upstream_in_app, legacy_suffix, app_revision = parsed
     log(f"App version: {app_version}", "cyan")
 
-    # 默认 transmission 版本 = 应用版本前 3 段
-    parts = app_version.split(".")
-    default_tr_ver = ".".join(parts[:3]) if len(parts) >= 3 else app_version
+    # 多段版本号：fnpack 1.3.x 只收三段，先按三段打包、打包后写回完整版本
+    packaged_fnpk_version, need_version_rewrite = fnpack_manifest_version(app_version)
+    if need_version_rewrite:
+        log(f"  {app_version} 是多段版本：交给 fnpack 的 version 用 {packaged_fnpk_version}，"
+            "打包成功后写回完整版本号", "yellow")
+        log("  该模式下必须 --nosign：改写 manifest 会让签名/checksum 失效", "yellow")
+    if app_revision:
+        log(f"  版本按 x.y.z-{app_revision} 处理（fnOS 把 -N 当第 4 段修订号："
+            "先比前三段，相同再比 N）", "gray")
+
+    # transmission-daemon 版本：优先 manifest 的 upstream_version 字段（应用版本第三段是发布号，
+    # 与上游 patch 已解耦，不能再生硬取前 3 段）
+    default_tr_ver = read_manifest_key("upstream_version") or upstream_in_app
 
     if args.list_versions:
         log("Fetching available transmission versions...", "yellow")
@@ -552,18 +737,24 @@ def main():
         if os.path.isdir(src):
             copy_tree(src, os.path.join(BUILD_DIR, sub))
     shutil.copy2(MANIFEST_FILE, BUILD_DIR)
-    if app_version != manifest_version:
+    # 交给 fnpack 的 manifest.version 与最终对外版本可能不同：
+    # fnpack 1.3.4 只接受 x.y.z[-r]，多段版本先用三段打包，成功后再写回（见 rewrite_fpk_version）
+    if packaged_fnpk_version != manifest_version:
         build_manifest = os.path.join(BUILD_DIR, "manifest")
         with open(build_manifest, "r", encoding="utf-8", newline="") as f:
             lines = f.readlines()
         for i, line in enumerate(lines):
             if line.split("=", 1)[0].strip() == "version":
                 eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
-                lines[i] = f"version = {app_version}{eol}"
+                lines[i] = f"version = {packaged_fnpk_version}{eol}"
                 break
         with open(build_manifest, "w", encoding="utf-8", newline="") as f:
             f.writelines(lines)
-        log(f"  Packaged manifest version: {manifest_version} -> {app_version}（仓库 manifest 未改动）", "gray")
+        if need_version_rewrite:
+            log(f"  Packaged manifest version: {manifest_version} -> {packaged_fnpk_version}"
+                f"（fnpack 只收三段，打包后写回 {app_version}）", "gray")
+        else:
+            log(f"  Packaged manifest version: {manifest_version} -> {packaged_fnpk_version}（仓库 manifest 未改动）", "gray")
     for icon in ["ICON.PNG", "ICON_256.PNG"]:
         p = os.path.join(PROJECT_DIR, icon)
         if os.path.exists(p):
@@ -648,8 +839,10 @@ def main():
 
     # [5/5] 构建 fpk
     log("[5/5] Building package...", "yellow")
+    fnpack_version = get_fnpack_version()
     fnpack_url = get_fnpack_url()
     fnpack_name = fnpack_url.rsplit("/", 1)[-1]
+    log(f"  fnpack {fnpack_version} ({fnpack_name})", "gray")
     fnpack_path = os.path.join(BUILD_DIR, fnpack_name)
     if os.path.exists(fnpack_path) and os.path.getsize(fnpack_path) > 0:
         log("  Using cached fnpack", "green")
@@ -662,12 +855,21 @@ def main():
 
     fpk_out = os.path.join(BUILD_DIR, "transmission.fpk")
 
-    ok, err = run_fnpack(fnpack_path, BUILD_DIR)
+    fnpack_flags = fnpack_build_flags(fnpack_path, force_nosign=need_version_rewrite)
+    ok, err = run_fnpack(fnpack_path, BUILD_DIR, fnpack_flags)
     if not ok:
         log("  ERROR: Build failed", "red")
         if err:
             log("  " + err[:2000], "red")
         sys.exit(1)
+
+    # 多段版本号：把完整版本写回包内 manifest（fnpack 只接受三段）
+    if need_version_rewrite:
+        ok_rw, err_rw = rewrite_fpk_version(fpk_out, app_version)
+        if not ok_rw:
+            log(f"  ERROR: 写回完整版本号失败: {err_rw}", "red")
+            sys.exit(1)
+        log(f"  已把包内 manifest.version 写回 {app_version}", "green")
 
     final_name = f"transmission-{app_version}-{arch}.fpk"
     shutil.move(fpk_out, os.path.join(PROJECT_DIR, final_name))
