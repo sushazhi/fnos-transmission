@@ -94,7 +94,24 @@ if [ "$BACKUP_EXISTS" = true ]; then
     # 有备份：合并恢复，绝不先删除现有数据（即使恢复失败，原数据也不会丢失）
     echo "从备份恢复数据（合并不删除现有文件）..."
     mkdir -p "$DATA_DIR"
-    if ! cp -a "$BACKUP_DIR"/. "$DATA_DIR"/ 2>/dev/null; then
+
+    # 逐项恢复，而不是整树 cp -a：整树 cp 只要有一个文件无法覆盖就整体返回非 0，
+    # 升级随之被判失败回滚。实测 @appdata 里可能残留历史上以 root 写入的文件
+    # （属主 0、权限 644），package 用户无法覆盖它，整树 cp 就必然失败。
+    # 这里对每个顶层项先正常合并；失败时移除目标同名项再从备份重建（备份仍在，
+    # 不会丢数据），单个文件的问题不再阻断整次升级。
+    RESTORE_FAIL=0
+    for _item in "$BACKUP_DIR"/* "$BACKUP_DIR"/.[!.]* "$BACKUP_DIR"/..?*; do
+        [ -e "$_item" ] || continue
+        _name="${_item##*/}"
+        cp -a "$_item" "$DATA_DIR/" 2>/dev/null && continue
+        rm -rf "${DATA_DIR:?}/${_name}" 2>/dev/null || true
+        if ! cp -a "$_item" "$DATA_DIR/" 2>/dev/null; then
+            echo "  警告：无法恢复 ${_name}（备份中仍保留，可手动复制）"
+            RESTORE_FAIL=1
+        fi
+    done
+    if [ "$RESTORE_FAIL" -ne 0 ] && [ ! -f "$DATA_DIR/settings.json" ]; then
         echo "错误：从备份恢复数据失败，备份已保留在 $BACKUP_DIR，请勿删除！" > "$ERROR_LOG"
         exit 1
     fi
