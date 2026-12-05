@@ -18,7 +18,7 @@ chown -R package:package "$TRIM_PKGVAR" 2>/dev/null || true
 # 检查是否已有配置
 CONFIG_DIR="${TRIM_PKGVAR}/settings.json"
 CURRENT_USERNAME="transmission"
-CURRENT_SAVE_PATH="/vol1/@appshare/transmission/downloads/"
+CURRENT_SAVE_PATH="/vol1/@appshare/fnos-transmission/downloads/"
 
 if [ -f "$CONFIG_DIR" ]; then
     echo "配置文件已存在: $CONFIG_DIR"
@@ -40,11 +40,11 @@ except Exception:
 import json,sys
 try:
     c=json.load(open('$CONFIG_DIR'))
-    print(c.get('download-dir','') or '/vol1/@appshare/transmission/downloads/')
+    print(c.get('download-dir','') or '/vol1/@appshare/fnos-transmission/downloads/')
 except Exception:
-    print('/vol1/@appshare/transmission/downloads/')
+    print('/vol1/@appshare/fnos-transmission/downloads/')
 " 2>/dev/null)
-    [ -z "$CURRENT_SAVE_PATH" ] && CURRENT_SAVE_PATH="/vol1/@appshare/transmission/downloads/"
+    [ -z "$CURRENT_SAVE_PATH" ] && CURRENT_SAVE_PATH="/vol1/@appshare/fnos-transmission/downloads/"
 else
     echo "未找到现有配置"
 fi

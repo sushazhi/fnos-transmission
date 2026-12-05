@@ -12,7 +12,7 @@
       },
       {
         "type": "tips",
-        "helpText": "🌐 <b>访问地址：</b>通过fnOS桌面图标打开，或访问 http://<NAS_IP>:5666/app/transmission/transmission/web/"
+        "helpText": "🌐 <b>访问地址：</b>通过fnOS桌面图标打开，或访问 http://<NAS_IP>:5666/app/fnos-transmission/transmission/web/"
       },
       {
         "type": "tips",
@@ -39,7 +39,7 @@
         "type": "text",
         "field": "wizard_save_path",
         "label": "下载保存目录（可选修改）",
-        "initValue": "/vol1/@appshare/transmission/downloads/",
+        "initValue": "/vol1/@appshare/fnos-transmission/downloads/",
         "rules": [
           {
             "required": true,

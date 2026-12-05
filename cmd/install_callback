@@ -23,7 +23,7 @@ RPC_USERNAME="${wizard_rpc_username:-}"
 RPC_PASSWORD="${wizard_rpc_password:-}"
 
 # 获取下载目录配置（从向导或环境变量）
-SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
+SAVE_PATH="${wizard_save_path:-/vol1/@appshare/fnos-transmission/downloads/}"
 
 # 网关模式：端口固定内部值
 WEBUI_PORT="9090"
@@ -164,7 +164,7 @@ echo "=================================="
 echo "Transmission 安装完成"
 echo "=================================="
 echo ""
-echo "网关模式: /app/transmission -> 127.0.0.1:8080 (seedark)"
+echo "网关模式: /app/fnos-transmission -> 127.0.0.1:8080 (seedark)"
 echo ""
 echo "下载目录: ${SAVE_PATH}"
 echo "数据目录: $DATA_DIR"

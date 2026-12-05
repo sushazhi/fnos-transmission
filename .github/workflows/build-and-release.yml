@@ -51,6 +51,9 @@ jobs:
           # manifest: version = 三段发布号（单调递增，fnOS 应用中心只认这种）
           #           upstream_version = 上游 Transmission 版本（拉 daemon 源码用）
           APP_VERSION=$(grep "^version = " manifest | cut -d' ' -f3)
+          # 包名 = manifest 的 appname：应用中心要求上传的 fpk 文件名与登记包名一致，
+          # fnpack 也按 appname 命名产物，因此后面统一用 ${APP_NAME}
+          APP_NAME=$(grep "^appname = " manifest | cut -d' ' -f3)
           MANIFEST_TR=$(grep "^upstream_version = " manifest | cut -d' ' -f3)
           if [ -z "${MANIFEST_TR}" ]; then
             # 兼容还没有 upstream_version 字段的旧 manifest
@@ -70,9 +73,10 @@ jobs:
             IS_RELEASE_VERSION="false"
           fi
           echo "APP_VERSION=${APP_VERSION}" >> $GITHUB_ENV
+          echo "APP_NAME=${APP_NAME}" >> $GITHUB_ENV
           echo "TRANSMISSION_VERSION=${TRANSMISSION_VERSION}" >> $GITHUB_ENV
           echo "IS_RELEASE_VERSION=${IS_RELEASE_VERSION}" >> $GITHUB_ENV
-          echo "Read APP_VERSION=${APP_VERSION}, TRANSMISSION_VERSION=${TRANSMISSION_VERSION}"
+          echo "Read APP_NAME=${APP_NAME}, APP_VERSION=${APP_VERSION}, TRANSMISSION_VERSION=${TRANSMISSION_VERSION}"
 
       - name: Write musl static build script
         run: |
@@ -293,12 +297,12 @@ jobs:
           fi
           # fnpack 失败时退出码不一定是非 0，统一用产物是否存在判断
           ./fnpack build ${FNPACK_SIGN_ARGS} -d . || true
-          if [ ! -s transmission.fpk ]; then
-            echo "ERROR: fnpack 未产出 transmission.fpk"
+          if [ ! -s "${APP_NAME}.fpk" ]; then
+            echo "ERROR: fnpack 未产出 ${APP_NAME}.fpk"
             exit 1
           fi
-          PACKAGE_NAME="transmission-${APP_VERSION}-${{ matrix.arch }}.fpk"
-          mv transmission.fpk "${PACKAGE_NAME}"
+          PACKAGE_NAME="${APP_NAME}-${APP_VERSION}-${{ matrix.arch }}.fpk"
+          mv "${APP_NAME}.fpk" "${PACKAGE_NAME}"
           echo "PACKAGE_NAME=${PACKAGE_NAME}" >> $GITHUB_ENV
 
       - name: Create SHA256 checksums
@@ -358,7 +362,7 @@ jobs:
           echo "Publishing release..."
           RELEASE_TAG="${{ github.ref_name }}"
           ARCH="${{ matrix.arch }}"
-          PACKAGE="transmission-${APP_VERSION}-${ARCH}.fpk"
+          PACKAGE="${APP_NAME}-${APP_VERSION}-${ARCH}.fpk"
 
           # Create the release if it doesn't exist yet (race-safe for parallel matrix jobs)
           if gh release create "$RELEASE_TAG" \

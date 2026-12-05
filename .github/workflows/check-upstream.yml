@@ -259,9 +259,11 @@ jobs:
               exit 1
             fi
             assets=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            # 包名取 manifest 的 appname（应用中心要求 fpk 文件名与登记包名一致）
+            APP_NAME=$(grep "^appname = " manifest | cut -d' ' -f3)
             missing=""
             for arch in arm64 amd64; do
-              printf '%s\n' "$assets" | grep -qx "transmission-${APP_VERSION}-${arch}.fpk" || missing="${missing} ${arch}"
+              printf '%s\n' "$assets" | grep -qx "${APP_NAME}-${APP_VERSION}-${arch}.fpk" || missing="${missing} ${arch}"
             done
             if [ -z "${missing}" ]; then
               echo "上游无更新，且 ${TAG} 的 Release 已含 arm64/amd64 包 —— 无需构建"
