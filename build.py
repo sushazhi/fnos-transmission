@@ -821,6 +821,9 @@ def main():
         log(f"  Using provided binary: {args.webui_binary}", "green")
     else:
         # 从 SeedArk 最新 release 下载对应架构二进制，解压出的 seedark 直接以原名落入 app/bin/
+        # release 二进制是按当时的主干打出来的：送审版本要求不带应用内自更新，
+        # 而旧 release 里仍有「检查更新 / 一键更新」，因此这里必须提醒。
+        log("  警告：release 二进制可能仍带应用内自更新（送审包请用本地 SeedArk 源码构建）", "yellow")
         ok, err = download_seedark(arch, manager_target)
         if not ok:
             log(f"  ERROR: 获取 SeedArk 失败: {err}", "red")

@@ -111,7 +111,7 @@ python build.py --list-versions
   - **预编译二进制**（`--webui-binary <file>`）：直接指定已编译好的 linux `seedark`
 - **daemon 下载**：自动从 GitHub Releases 获取 musl 静态 `transmission-daemon`（候选资产 `transmission-daemon-musl-<版本>-<架构>` → `transmission-daemon-musl-<架构>` 多级回退），产物缓存在 `.local-build/` 供重复构建复用
 - **GitHub 下载：先直连，超时才加速**：所有 GitHub 资产走 [`tools/gh_mirror.py`](tools/gh_mirror.py)，**优先直连**（不经第三方中转，境外/无墙链路通常最快）；直连 4s 内探测不通、返回错误页或明显龟速时，才按加速源顺序（`gh-proxy.com` → `v4.gh-proxy.org` → `ghfast.top` → `ghproxy.imciel.com`）接手；分片下载中直连卡住则那一片改派加速源并把直连整体降级。采用 **2MB 分片 + 8 路并发** 下载（单连接被节点限流在 0.3~0.5 MB/s，并发后才拿得到真实带宽）。下完统一校验大小 / 魔数 / SHA-256（GitHub 元数据里的 digest），错误页不会被当成成功
-- **加速源地址表分两处、各管一段**：**构建期下载**（daemon / SeedArk / fpk 资产）用 [`tools/gh_mirror.py`](tools/gh_mirror.py) 的 `MIRRORS`；**应用内一键更新**由面板自己维护（SeedArk `update.go` 的 `UpdateMirrors` 内置常量，按运行时健康度动态排序）。因此本仓库不再往 fpk 里打包「加速源清单」文件；改地址时两处都要改
+- **加速源地址表分两处、各管一段**：**构建期下载**（daemon / SeedArk / fpk 资产）用 [`tools/gh_mirror.py`](tools/gh_mirror.py) 的 `MIRRORS`；**应用内一键更新**原本由面板自己维护（SeedArk `update.go` 的 `UpdateMirrors` 内置常量），该能力已暂时下线（见下一节），所以当前只有构建期这一份。因此本仓库不往 fpk 里打包「加速源清单」文件；恢复自更新时两处都要改
 - 构建产物输出到项目根目录：`transmission-<版本>-<架构>.fpk`
 
 ### 版本号规则（fnOS 比较行为实测）
@@ -277,7 +277,14 @@ fnos-transmission/
 
 ---
 
-## ⚡ 应用内一键更新
+## ⚡ 应用内一键更新（送审版已移除）
+
+> **当前 `main` 构建不带应用内更新**：为过应用中心审核，SeedArk 侧已移除「检查更新 / 一键更新」与后端 `/api/update/*`（SeedArk 提交 `refactor: 移除应用内自更新，应用更新交给应用中心`），送审版的更新只走应用中心。
+>
+> - 送审包必须用**本地源码**构建（`python build.py`，同级目录存在 `SeedArk`），不要用 `--seedark-release` 回退到旧 release 二进制——那里面还带着自更新，`build.py` 会打印警告。
+> - 恢复能力：回滚 SeedArk 那一条提交，重新构建即可；下面的设计说明仍然有效。
+
+以下为该能力的原始设计（恢复后生效）：
 
 WebUI 检测到新版本后可以直接在界面里下载 fpk 更新包，再按提示在「应用中心 → 手动安装」更新：
 
