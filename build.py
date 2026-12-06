@@ -740,24 +740,36 @@ def main():
         if os.path.isdir(src):
             copy_tree(src, os.path.join(BUILD_DIR, sub))
     shutil.copy2(MANIFEST_FILE, BUILD_DIR)
-    # 交给 fnpack 的 manifest.version 与最终对外版本可能不同：
-    # fnpack 1.3.4 只接受 x.y.z[-r]，多段版本先用三段打包，成功后再写回（见 rewrite_fpk_version）
-    if packaged_fnpk_version != manifest_version:
-        build_manifest = os.path.join(BUILD_DIR, "manifest")
-        with open(build_manifest, "r", encoding="utf-8", newline="") as f:
-            lines = f.readlines()
-        for i, line in enumerate(lines):
-            if line.split("=", 1)[0].strip() == "version":
-                eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
-                lines[i] = f"version = {packaged_fnpk_version}{eol}"
-                break
-        with open(build_manifest, "w", encoding="utf-8", newline="") as f:
-            f.writelines(lines)
+    # 打包用的 manifest 就地改写两项（仓库 manifest 不动）：
+    #   version  —— fnpack 1.3.4 只接受 x.y.z[-r]，多段版本先用三段打包、成功后写回（见 rewrite_fpk_version）
+    #   platform —— fnOS 按 fpk 声明的平台判断可安装性。一个 fpk 只含一个架构的二进制，
+    #               声明 all 会被审核判为「安装包只含 ARM 二进制但声明为 all，x86 无法运行」，
+    #               必须按目标架构写 arm / x86
+    platform_tag = {"arm64": "arm", "amd64": "x86"}[arch]
+    build_manifest = os.path.join(BUILD_DIR, "manifest")
+    with open(build_manifest, "r", encoding="utf-8", newline="") as f:
+        lines = f.readlines()
+    wrote_version = wrote_platform = False
+    for i, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        key = body.split("=", 1)[0].strip()
+        eol = line[len(body):]
+        if key == "version" and packaged_fnpk_version != manifest_version:
+            lines[i] = f"version = {packaged_fnpk_version}{eol}"
+            wrote_version = True
+        elif key == "platform":
+            lines[i] = f"platform = {platform_tag}{eol}"
+            wrote_platform = True
+    with open(build_manifest, "w", encoding="utf-8", newline="") as f:
+        f.writelines(lines)
+    if wrote_version:
         if need_version_rewrite:
             log(f"  Packaged manifest version: {manifest_version} -> {packaged_fnpk_version}"
                 f"（fnpack 只收三段，打包后写回 {app_version}）", "gray")
         else:
             log(f"  Packaged manifest version: {manifest_version} -> {packaged_fnpk_version}（仓库 manifest 未改动）", "gray")
+    if wrote_platform:
+        log(f"  Packaged manifest platform: {arch} -> {platform_tag}（单个 fpk 只含该架构二进制）", "gray")
     for icon in ["ICON.PNG", "ICON_256.PNG"]:
         p = os.path.join(PROJECT_DIR, icon)
         if os.path.exists(p):

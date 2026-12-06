@@ -295,6 +295,12 @@ jobs:
           else
             echo "::warning::未配置 FNPACK_KEY/FNPACK_CRT，生成未签名 fpk（--nosign）；上架应用中心必须签名"
           fi
+          # fnOS 按 fpk 里 manifest 的 platform 判断能否安装。单个 fpk 只含一个架构的二进制，
+          # 声明 all 会被审核判为「安装包只含 ARM 二进制但声明为 all，x86 无法运行」，
+          # 因此按矩阵架构就地改写（只改 CI 工作区里的副本，不提交）。
+          if [ "${{ matrix.arch }}" = "amd64" ]; then FNPACK_PLATFORM="x86"; else FNPACK_PLATFORM="arm"; fi
+          sed -i "s/^platform[[:space:]]*=.*/platform = ${FNPACK_PLATFORM}/" manifest
+          echo "manifest platform -> ${FNPACK_PLATFORM}"
           # fnpack 失败时退出码不一定是非 0，统一用产物是否存在判断
           ./fnpack build ${FNPACK_SIGN_ARGS} -d . || true
           if [ ! -s "${APP_NAME}.fpk" ]; then

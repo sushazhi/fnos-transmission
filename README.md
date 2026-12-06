@@ -112,7 +112,7 @@ python build.py --list-versions
 - **daemon 下载**：自动从 GitHub Releases 获取 musl 静态 `transmission-daemon`（候选资产 `transmission-daemon-musl-<版本>-<架构>` → `transmission-daemon-musl-<架构>` 多级回退），产物缓存在 `.local-build/` 供重复构建复用
 - **GitHub 下载：先直连，超时才加速**：所有 GitHub 资产走 [`tools/gh_mirror.py`](tools/gh_mirror.py)，**优先直连**（不经第三方中转，境外/无墙链路通常最快）；直连 4s 内探测不通、返回错误页或明显龟速时，才按加速源顺序（`gh-proxy.com` → `v4.gh-proxy.org` → `ghfast.top` → `ghproxy.imciel.com`）接手；分片下载中直连卡住则那一片改派加速源并把直连整体降级。采用 **2MB 分片 + 8 路并发** 下载（单连接被节点限流在 0.3~0.5 MB/s，并发后才拿得到真实带宽）。下完统一校验大小 / 魔数 / SHA-256（GitHub 元数据里的 digest），错误页不会被当成成功
 - **加速源地址表分两处、各管一段**：**构建期下载**（daemon / SeedArk / fpk 资产）用 [`tools/gh_mirror.py`](tools/gh_mirror.py) 的 `MIRRORS`；**应用内一键更新**原本由面板自己维护（SeedArk `update.go` 的 `UpdateMirrors` 内置常量），该能力已暂时下线（见下一节），所以当前只有构建期这一份。因此本仓库不往 fpk 里打包「加速源清单」文件；恢复自更新时两处都要改
-- 构建产物输出到项目根目录：`fnos-transmission-<版本>-<架构>.fpk`
+- 构建产物输出到项目根目录：`fnos-transmission-<版本>-<架构>.fpk`；包内 `manifest.platform` 按目标架构写成 `x86`（amd64）或 `arm`（arm64）——单个 fpk 只含一个架构的二进制，声明 `all` 会被应用中心审核判为「安装包只含 ARM 二进制但声明为 all，x86 无法运行」
 
 ### 版本号规则（fnOS 比较行为实测）
 
@@ -198,7 +198,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 | 文件 | 说明 |
 |------|------|
-| `fnos-transmission-<版本>-<架构>.fpk` | fnOS 安装包（如 `fnos-transmission-4.1.4-1-arm64.fpk`；文件名随 `manifest` 的 `appname`，应用中心要求与登记包名一致） |
+| `fnos-transmission-<版本>-<架构>.fpk` | fnOS 安装包（如 `fnos-transmission-4.1.4-1-arm64.fpk`）；文件名随 `manifest` 的 `appname`（应用中心要求与登记包名一致），包内 `platform` 随架构为 `arm` / `x86` |
 | `.local-build/` | 构建缓存目录（daemon / fnpack，可删除） |
 
 ---
