@@ -17,6 +17,7 @@ build.py - Transmission for fnOS 统一打包脚本（跨平台，替代 build.p
     - 也可用 --seedark-src 指定其他源码目录，或 --webui-binary 指定预编译二进制
 """
 import argparse
+import datetime
 import gzip
 import hashlib
 import io
@@ -480,6 +481,21 @@ def _byte_copy(src, dst):
         shutil.copyfileobj(f, out, 1024 * 1024)
 
 
+# `fnpack cert status` 里 Not After 行的形如 "Not After:  2027-12-03"，给到期前提醒留的余量
+CERT_EXPIRY_WARN_DAYS = 30
+
+
+def parse_cert_not_after(status_text):
+    """从 `fnpack cert status` 的输出里取证书到期日，取不到返回 None。"""
+    m = re.search(r"Not\s+After\s*:\s*(\d{4}-\d{2}-\d{2})", status_text or "", re.I)
+    if not m:
+        return None
+    try:
+        return datetime.date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+
+
 def fnpack_build_flags(fnpack_path, force_nosign=False):
     """返回 `fnpack build` 需要的额外参数（主要是签名开关）。
 
@@ -506,12 +522,24 @@ def fnpack_build_flags(fnpack_path, force_nosign=False):
         log("  多段版本号需打包后改写 manifest → 使用 --nosign（不签名）", "yellow")
         return ["--nosign"]
 
+    # 只有明确读到 "certificate is ready" 才会签名：没见过证书的机器就退回未签名包
     status = _run("cert", "status")
-    if not status.strip() or "not configured" in status or "missing" in status:
+    if "certificate is ready" not in status:
         log("  未配置开发者证书（可用 fnpack cert import 导入）→ 使用 --nosign 生成未签名包", "yellow")
         return ["--nosign"]
 
-    log("  检测到开发者证书 → 打包将使用该证书签名", "green")
+    not_after = parse_cert_not_after(status)
+    if not_after:
+        days_left = (not_after - datetime.date.today()).days
+        msg = f"  检测到开发者证书（有效期至 {not_after}，剩 {days_left} 天）→ 打包将签名"
+        if days_left < 0:
+            log(f"  开发者证书已于 {not_after} 过期 → fnpack 会拒绝签名，请到开发者中心重新申请证书", "red")
+        elif days_left <= CERT_EXPIRY_WARN_DAYS:
+            log(msg + "；证书即将到期，审核/安装可能失败，建议尽快续签", "yellow")
+        else:
+            log(msg, "green")
+    else:
+        log("  检测到开发者证书 → 打包将使用该证书签名", "green")
     return []
 
 

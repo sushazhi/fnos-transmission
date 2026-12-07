@@ -133,18 +133,93 @@ python build.py --list-versions
 
 ### 签名打包（上架应用中心必须）
 
-```bash
-# 1) 导入官方开发者中心签发的证书（首次需同时给私钥和证书；换证书只给 -crt）
-fnpack cert import -key ./developer.key -crt ./developer.crt
-fnpack cert status            # 确认有效期与指纹
+证书材料放在 `D:\fnos\signing`（**不在本仓库内**）：`developer.key`（私钥）+ `developer.crt`（开发者中心签发）+ `developer.csr`（申请时的请求文件，留着续签用）。签发规则见官方 [应用签名](https://developer.fnnas.com/docs/quick-started/app-signing/)。
 
-# 2) 直接打包：build.py 检测到证书后就不再传 --nosign，fnpack 自动签名
-python build.py
+```bash
+# 0) 用仓库自带的 fnpack 1.3.4 导入证书（首次给 key+crt；同一私钥只换证书时只给 -crt）
+FNPACK=.local-build/fnpack-1.3.4-windows-amd64
+$FNPACK cert import -key ../signing/developer.key -crt ../signing/developer.crt
+$FNPACK cert status            # 看 Subject / 有效期 / SHA256 指纹，确认是当前开发者账号的证书
 ```
 
+- 导入后证书落在 `%APPDATA%\fnpack\certificates\`（Linux/macOS 在 `~/.config/fnpack/certificates/`），**之后 `build.py` 自动用它签名**，不需要每次再指定路径
+- 也可以在打包时直接指路径（临时用别人的机器、不想导入本机时）：`fnpack build --key ../signing/developer.key --cert ../signing/developer.crt`
 - 签名包里会多出 `META-INF/signature.json`、`META-INF/checksums.json`、`META-INF/developer.crt`（由 fnpack 生成，不要手工改包）
 - CI 出签名包：仓库 Secrets 配 `FNPACK_KEY`（私钥 PEM）+ `FNPACK_CRT`（证书 PEM），workflow 会先 `fnpack cert import` 再打包；缺任一个会退回 `--nosign` 并输出 warning
 - `--nosign` 的包只能本地调试验证，不能提交上架；私钥不要提交进仓库，也不要打进 fpk
+
+
+**发版打包（一条命令出可审核的包）**：
+
+```bash
+python build.py --arch amd64 -v 4.1.5-2     # 已导入证书 → 自动签名
+python build.py --arch arm64 -v 4.1.5-2
+# 产物：transmission-4.1.5-2-amd64.fpk / transmission-4.1.5-2-arm64.fpk
+```
+
+构建会打印证书有效期（剩 30 天以内变黄提醒、已过期变红）：
+
+```text
+[5/5] Building package...
+  检测到开发者证书（有效期至 2027-12-03，剩 361 天）→ 打包将签名
+```
+
+**上传前自检签名**（应用中心「包解析失败且原因指向签名」时先跑这个）：
+
+```bash
+python .local-build/verify_fpk_sig.py transmission-4.1.5-2-amd64.fpk
+# 应看到：checksum match: True，且 META-INF/ 下有 checksums.json / developer.crt / signature.json
+# 再核对 signature.json 的 certificate_sha256 与 `fnpack cert status` 的 SHA256 指纹一致
+```
+
+- `fnpack` 拒绝签名（证书过期 / 已注销 / 与私钥不匹配 / 平台不符）时**不会**回退成未签名包，而是直接报错——这类包交上去必然解析失败，宁可构建失败
+- 证书**过期前**就续签，别等过期再打包：过期期间出的任何包都无法上架，只能先在开发者中心拿到新证书
+
+### 证书到期 / 续签（有效期 1 年，平台强制）
+
+平台签发的证书带有明确有效期（当前这张：`Not Before 2026-12-03` → `Not After 2027-12-03`），**过了到期日，用旧证书签的包在解析阶段就会被拒**（缺少可信签名 / 证书无效），已上架的旧版本不受影响。
+
+续签时**复用同一把私钥**最省事（证书里的开发者身份、指纹主体不变，CI 只需换 `FNPACK_CRT`）：
+
+```bash
+cd D:/fnos/signing
+# 1) 用现有私钥重新生成 CSR（不要用 openssl req -new -newkey，那会新生成一把私钥，
+#    之后必须同时换私钥+证书，否则报 "Certificate does not match the private key"）
+openssl req -new -key developer.key -out developer-renew.csr \
+  -subj "/CN=fnOS Development/O=fnOS/OU=P1"
+
+# 2) 开发者中心 → 开发者证书管理 → 上传 developer-renew.csr → 下载新证书覆盖 developer.crt
+#    （一个开发者同时只能有一张有效证书；新证书签发后旧证书即失效，别留着旧包再改）
+
+# 3) 只更新本机证书，私钥不动
+.local-build/fnpack-1.3.4-windows-amd64 cert import -crt ./developer.crt
+.local-build/fnpack-1.3.4-windows-amd64 cert status      # 确认 Not After 已延后
+```
+
+- 私钥泄露或证书被注销时，必须**在新目录生成新私钥 + 新 CSR**，然后把新 key+crt 一起导入（`-key` 和 `-crt` 同时给）
+- 换证书后**所有版本必须重新打包签名**，旧签名包不能再用
+
+### 开发中重复测试（改包 → 装包 → 打开入口）
+
+改完应用包后按这三步验证，别在没装过的包上反复改：
+
+```bash
+# 1) 生成本地调试包（本地导入证书后 build.py 默认签名；未导入时自动退回 --nosign）
+python build.py --arch arm64
+
+# 2) 安装到设备（应用中心 → 手动安装，或用 fnos-cli 预检后安装）
+fnos-cli app install-fpk ./transmission-4.1.4-1-arm64.fpk \
+  --volume-id 1 --dry-run --yes \
+  --custom-parameters '[{"key":"wizard_save_path","value":"/vol1/@appshare/transmission/downloads/"}]'
+
+# 3) 打开桌面入口确认（网关路径 /app/transmission；未登录时返回 invalid token 属正常）
+curl -i http://<NAS_IP>:5666/app/transmission/
+```
+
+- `--dry-run` 会真的把包上传并解析，输出里的 `packageVerification.status = verified` 才是签名/结构通过；`canUpgrade`、约束检查也一并在里面
+- 安装向导有必填项，CLI 必须带 `--custom-parameters`（本仓库只有一个 `wizard_save_path`），否则会提示改用应用中心界面安装
+- **同版本覆盖安装会被应用中心拒绝**（实测返回 `code 10236`）：重复测试要么先把版本号 +1（调试包），要么卸载旧版再装（注意 `@appdata/transmission` 会一起删）
+
 
 ### 本地构建常见坑（已内置自动处理）
 
