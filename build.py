@@ -515,7 +515,7 @@ def fnpack_build_flags(fnpack_path, force_nosign=False):
     return []
 
 
-def run_fnpack(fnpack_path, build_dir, flags=(), log=log, fpk_name="transmission.fpk"):
+def run_fnpack(fnpack_path, build_dir, flags=(), log=log):
     """跑 fnpack 打包，并在临时目录 / 二进制副本出问题时自动换招重试。
 
     实测两类环境问题（都在 Windows 上复现过，报错都是 "Access is denied"）：
@@ -526,8 +526,7 @@ def run_fnpack(fnpack_path, build_dir, flags=(), log=log, fpk_name="transmission
     逐字节复制成新副本后重跑。②的临时目录必须在打包目录之外：fnpack 会把打包目录整体
     拷进临时目录，临时目录若落在打包目录内就会无限递归复制（实测能把磁盘塞满同名副本）。
 
-    返回 (ok, error_text)；成功时 build_dir/<appname>.fpk 已生成（fnpack 按 manifest 的
-    appname 命名产物，因此包名由 manifest 决定，见 fpk_name 参数）。
+    返回 (ok, error_text)；成功时 build_dir/transmission.fpk 已生成。
     """
     abs_build = os.path.abspath(build_dir)
     # 临时目录必须落在打包目录之外，否则 fnpack 会把临时目录自己拷进临时目录（无限递归）
@@ -552,7 +551,7 @@ def run_fnpack(fnpack_path, build_dir, flags=(), log=log, fpk_name="transmission
             if os.name != "nt":
                 os.chmod(exe, 0o755)
 
-        fpk_out = os.path.join(abs_build, fpk_name)
+        fpk_out = os.path.join(abs_build, "transmission.fpk")
         if os.path.exists(fpk_out):
             os.remove(fpk_out)
         log(f"  Running fnpack build... [{i}/3 {label}]", "gray")
@@ -673,8 +672,6 @@ def main():
     if not manifest_version:
         log("ERROR: 无法读取 manifest 版本号", "red")
         sys.exit(1)
-    # 包名（manifest.appname）决定 fnpack 产物名与最终文件名：应用中心要求上传文件与登记包名一致
-    app_name = read_manifest_key("appname") or "transmission"
 
     app_version = args.app_version.strip() or manifest_version
     parsed = split_app_version(app_version)
@@ -859,10 +856,10 @@ def main():
     if get_platform() != "windows":
         os.chmod(fnpack_path, 0o755)
 
-    fpk_out = os.path.join(BUILD_DIR, f"{app_name}.fpk")
+    fpk_out = os.path.join(BUILD_DIR, "transmission.fpk")
 
     fnpack_flags = fnpack_build_flags(fnpack_path, force_nosign=need_version_rewrite)
-    ok, err = run_fnpack(fnpack_path, BUILD_DIR, fnpack_flags, fpk_name=f"{app_name}.fpk")
+    ok, err = run_fnpack(fnpack_path, BUILD_DIR, fnpack_flags)
     if not ok:
         log("  ERROR: Build failed", "red")
         if err:
@@ -877,9 +874,7 @@ def main():
             sys.exit(1)
         log(f"  已把包内 manifest.version 写回 {app_version}", "green")
 
-    # 产物文件名跟随 manifest 的 appname：应用中心要求上传文件与登记包名一致，
-    # 直接按包名生成，省掉手工改名（改包名时只改 manifest）。
-    final_name = f"{app_name}-{app_version}-{arch}.fpk"
+    final_name = f"transmission-{app_version}-{arch}.fpk"
     shutil.move(fpk_out, os.path.join(PROJECT_DIR, final_name))
     log("  Build successful!", "green")
 

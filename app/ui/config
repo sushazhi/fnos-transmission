@@ -1,13 +1,13 @@
 {
     ".url": {
-        "fnos-transmission.Application": {
+        "transmission.Application": {
             "title": "Transmission",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "",
-            "gatewaySocket": "fnos-transmission.sock",
-            "gatewayPrefix": "/app/fnos-transmission",
-            "url": "/app/fnos-transmission/",
+            "gatewaySocket": "transmission.sock",
+            "gatewayPrefix": "/app/transmission",
+            "url": "/app/transmission/",
             "allUsers": true
         }
     }

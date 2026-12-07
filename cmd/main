@@ -13,8 +13,8 @@ LOG_FILE="${TRIM_PKGVAR}/${APP_NAME}.log"
 MANAGER_BIN="${BIN_DIR}/seedark"
 MANAGER_PID_FILE="${TRIM_PKGTMP}/${APP_NAME}-manager.pid"
 MANAGER_DATA_DIR="${DATA_DIR}/manager"
-GATEWAY_SOCK="${TRIM_APPDEST}/fnos-transmission.sock"
-GATEWAY_PREFIX="/app/fnos-transmission"
+GATEWAY_SOCK="${TRIM_APPDEST}/transmission.sock"
+GATEWAY_PREFIX="/app/transmission"
 
 # MCP 专用直连端口（AI 客户端经该端口直连 /mcp，绕过统一网关；0 关闭；可被环境变量覆盖）
 MCP_PORT="${MCP_PORT:-9094}"
@@ -346,7 +346,7 @@ start() {
                 RPC_PASSWORD=$(echo "$RPC_PASSWORD" | tr -dc 'a-zA-Z0-9' | head -c 24)
             fi
         fi
-        SAVE_PATH="${wizard_save_path:-/vol1/@appshare/fnos-transmission/downloads/}"
+        SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
 
         if ! cat > "$CONFIG_DIR" << EOF
 {

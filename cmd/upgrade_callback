@@ -31,7 +31,7 @@ if [ -n "$TRIM_DATA_SHARE_PATHS" ]; then
     done
 fi
 if [ -z "$SHARE_DIR" ]; then
-    SHARE_DIR="/vol1/@appshare/fnos-transmission"
+    SHARE_DIR="/vol1/@appshare/transmission"
 fi
 BACKUP_DIR="${SHARE_DIR}/.data_backup"
 # 优先从备份信息文件定位（兼容共享路径解析差异，防止备份存在却找不到）
@@ -52,7 +52,7 @@ fi
 # 保护：备份目录绝不能位于数据目录内部（防止误删/误恢复用户数据）
 case "$BACKUP_DIR/" in
     "$DATA_DIR/"*)
-        SHARE_DIR="/vol1/@appshare/fnos-transmission"
+        SHARE_DIR="/vol1/@appshare/transmission"
         BACKUP_DIR="${SHARE_DIR}/.data_backup"
         ;;
 esac
@@ -201,7 +201,7 @@ echo "[完成] 启动服务..."
 
 # 查找main脚本
 MAIN_SCRIPT=""
-for path in "${TRIM_APPDEST}/cmd/main" "${TRIM_PKGETC}/../cmd/main" "/var/apps/fnos-transmission/cmd/main"; do
+for path in "${TRIM_APPDEST}/cmd/main" "${TRIM_PKGETC}/../cmd/main" "/var/apps/transmission/cmd/main"; do
     if [ -x "$path" ]; then
         MAIN_SCRIPT="$path"
         break
@@ -228,7 +228,7 @@ if [ $EXIT_CODE -eq 0 ]; then
     echo "Transmission 升级成功完成！"
     echo "=================================="
     echo ""
-    echo "网关模式: /app/fnos-transmission -> 127.0.0.1:8080 (seedark)"
+    echo "网关模式: /app/transmission -> 127.0.0.1:8080 (seedark)"
     exit 0
 else
     echo ""

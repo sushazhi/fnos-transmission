@@ -5,7 +5,7 @@
 echo "Transmission install_init started"
 
 # 获取下载目录配置
-SAVE_PATH="${wizard_save_path:-/vol1/@appshare/fnos-transmission/downloads/}"
+SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
 
 echo "Checking save path: $SAVE_PATH"
 
