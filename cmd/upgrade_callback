@@ -62,6 +62,10 @@ echo "Transmission 升级完成"
 echo "=================================="
 echo ""
 
+# 包名从 transmission 改成 fnos-transmission 之后，旧版的应用是另一个「应用」，
+# 它的数据不会跟着新应用走 —— 由安装回调从旧目录合并（见 install_callback 的 migrate_legacy_data）。
+# 这里只在用户点「重装/修复」时（新数据目录还没初始化）才需要；升级路径下新目录已有数据，是空操作。
+
 # 设置可执行权限
 echo "[1/3] 设置可执行权限..."
 if ! chmod +x "$BIN_DIR/transmission-daemon" 2>/dev/null; then
@@ -131,6 +135,11 @@ if [ "$BACKUP_EXISTS" = true ]; then
         if [ ! -d "$DATA_DIR/resume" ] || [ -z "$(ls -A "$DATA_DIR/resume" 2>/dev/null)" ]; then
             CLEANUP_OK=false
         fi
+    fi
+    # 从旧包名迁移来的数据属主是旧应用的 uid（990），本应用写不了，这里交还
+    if [ -f "$DATA_DIR/.migrated-from-legacy" ]; then
+        chown -R package:package "$DATA_DIR" 2>/dev/null && rm -f "$DATA_DIR/.migrated-from-legacy" 2>/dev/null
+        echo "已将旧版本迁移来的数据所有者改为本应用"
     fi
     # 备份一律保留，不再自动删除：升级后若发现数据异常仍可手动回滚
     # （旧实现会在校验通过后删除备份，一旦校验逻辑漏判将彻底无法恢复）

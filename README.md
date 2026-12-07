@@ -327,6 +327,31 @@ WebUI 检测到新版本后可以直接在界面里下载 fpk 更新包，再按
 - **恢复回退**：优先从备份信息文件定位备份目录；备份为空或缺失时不执行恢复，保留现有数据
 - **失败容忍**：备份完整性校验失败时不终止升级（警告并保留备份），避免升级中断卡死
 
+### 从旧包名 `transmission` 迁移到 `fnos-transmission`
+
+包名改过（`manifest` 的 `appname` 从 `transmission` → `fnos-transmission`），fnOS 会把两者当成**两个不同的应用**：应用中心里没有「升级」这一步，旧数据也不会自动跟过去。
+
+| | 旧应用（transmission） | 新应用（fnos-transmission） |
+|---|---|---|
+| 数据目录 | `@appdata/transmission`（属主 uid 990） | `@appdata/fnos-transmission`（属主 uid 982） |
+| 共享目录 | `@appshare/transmission` | `@appshare/fnos-transmission` |
+
+自动迁移（新包内置）：`install_callback` 在**新数据目录还没初始化**（没有 `settings.json`、`torrents` 为空）时，从同卷的 `@appdata/transmission` 合并一次，并把属主交给 `fnos-transmission`、把 `download-dir` 的 `@appshare/transmission` 改写成 `@appshare/fnos-transmission`（只改字符串，不搬文件）。正常卸载重装不会触发（新目录里数据还在，属主本来就对）。
+
+需要注意 fnOS 会在应用装上 / 升级完成 / 卸载后**删除 `@appdata/<包名>`**，只有 `@appshare/<包名>` 会留下。所以旧应用还在时就先把数据快照进它的共享目录最稳妥：
+
+```bash
+# 方式一：SSH 到 NAS 上跑（root，推荐，旧应用还在时执行阶段一）
+sudo python3 tools/migrate_legacy_app.py 1        # 快照 @appdata/transmission → @appshare/transmission/.migrate-previous
+# 方式二：应用中心卸载旧的 Transmission（数据保留）→ 安装 fnos-transmission 新包（安装回调自动合并）
+sudo python3 tools/migrate_legacy_app.py 2        # 万一没自动拿到数据：从快照恢复到 @appdata/fnos-transmission
+
+# 旧数据已被 fnOS 删掉时，还可以从新应用共享目录里的同款快照恢复：
+#   /vol1/@appshare/fnos-transmission/.migrate-previous（或 /vol1/@appshare/transmission/.migrate-previous）
+```
+
+`tools/migrate_legacy_app.sh` 是等价的两阶段 shell 版，适合没有 python3 或数据量很大的场景（设备上直接复制，不走 SSH 传输）。下载目录里的文件不会被搬动；想继续用旧目录，安装后在面板「设置」里重新选一次即可。
+
 ---
 
 ## 📚 开源项目
