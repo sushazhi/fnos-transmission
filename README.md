@@ -92,7 +92,6 @@ python build.py --list-versions
 | `--app-version, -v` | 应用版本号（覆盖 manifest） | 读取 manifest |
 | `--transmission-version, -t` | 指定 transmission-daemon 版本 | 应用版本前 3 段 |
 | `--arch, -a` | 目标架构 `arm64` / `amd64` | `arm64` |
-| `--nosign` | 强制生成未签名调试包（即使已导入证书）；上架应用中心必须用签名包 | — |
 | `--seedark-src` | 指定本地 SeedArk 源码目录构建 WebUI（需 Go + pnpm 11+），优先级最高 | 自动检测 `../SeedArk` |
 | `--skip-frontend` | 配合本地源码构建：跳过前端 pnpm 构建，复用已有 `frontend/dist` 或 `backend/web/dist` | — |
 | `--pnpm` | 指定 pnpm（可执行文件，或 `pnpm.mjs`/`pnpm.cjs` 路径）；等价于环境变量 `SEEDARK_PNPM` | 先找 PATH，再找 node + 常见位置的 pnpm CLI |
@@ -102,7 +101,7 @@ python build.py --list-versions
 
 **构建特性**：
 - **跨平台**：一份脚本在 Windows / Linux / macOS 通用，自动检测平台并选择对应的官方 `fnpack` 构建工具
-  - 版本：统一 **fnpack 1.3.4**（支持签名打包）
+  - 版本：统一 **fnpack 1.3.4**（支持签名打包；1.3.3 的 Windows 版本打包收尾会 `sync` 只读句柄而必失败，1.3.4 已修复，Windows/Linux/macOS 均已实测可出包）
   - 版本号：`x.y.z-N`（前三段是版本线，N 是同一版本线下的修订号），上游 Transmission 版本单独记在 `manifest` 的 `upstream_version` 字段。`-N` 是 fnpack 1.3.x 原生接受的形态，**可以正常签名**；四段写法（`4.1.4.1`）会被 fnpack 拒绝，只能打包后改写（未签名）
   - 签名：1.3.x 起 `build` 默认用已导入的开发者证书签名；本机没导入证书时 `build.py` 自动退回 `--nosign` 产出**未签名包**（仅本地调试，上架应用中心必须签名）
   - 回退旧工具：`FNPACK_VERSION=1.2.3`（签名开关会自动适配：1.2.3 不认 `--nosign`）
@@ -147,29 +146,6 @@ python build.py
 - CI 出签名包：仓库 Secrets 配 `FNPACK_KEY`（私钥 PEM）+ `FNPACK_CRT`（证书 PEM），workflow 会先 `fnpack cert import` 再打包；缺任一个会退回 `--nosign` 并输出 warning
 - `--nosign` 的包只能本地调试验证，不能提交上架；私钥不要提交进仓库，也不要打进 fpk
 
-### 开发中重复测试（改包 → 装包 → 打开入口）
-
-改完应用包后按这三步验证，别在没装过的包上反复改：
-
-```bash
-# 1) 生成本地调试包（未签名，包里没有 META-INF/signature.json）
-python build.py --nosign --arch arm64
-#    要验证正式发布包时去掉 --nosign：已导入证书就会签名（见上一节）
-python build.py --arch arm64
-
-# 2) 安装到设备（应用中心 → 手动安装，或用 fnos-cli 预检后安装）
-fnos-cli app install-fpk ./fnos-transmission-4.1.4-1-arm64.fpk \
-  --volume-id 1 --dry-run --yes \
-  --custom-parameters '[{"key":"wizard_save_path","value":"/vol1/@appshare/fnos-transmission/downloads/"}]'
-
-# 3) 打开桌面入口确认（网关路径 /app/fnos-transmission；未登录时返回 invalid token 属正常）
-curl -i http://<NAS_IP>:5666/app/fnos-transmission/
-```
-
-- `--dry-run` 会真的把包上传并解析，输出里的 `packageVerification.status = verified` 才是签名/结构通过；`canUpgrade`、约束检查也一并在里面
-- 安装向导有必填项，CLI 必须带 `--custom-parameters`（本仓库只有一个 `wizard_save_path`），否则会提示改用应用中心界面安装
-- **同版本覆盖安装会被应用中心拒绝**（实测返回 `code 10236`）：重复测试要么先把版本号 +1（调试包），要么卸载旧版再装（注意 `@appdata/fnos-transmission` 会一起删）
-
 ### 本地构建常见坑（已内置自动处理）
 
 | 现象 | 原因 | build.py 的处理 |
@@ -177,6 +153,7 @@ curl -i http://<NAS_IP>:5666/app/fnos-transmission/
 | `未找到 pnpm` | pnpm 不在 PATH（例如只有工具自带的 Node 运行时） | 自动探测 PATH → 全局 npm → corepack → `~/.dsh/dsh-runtimes/*/dependencies/{node,pnpm}`；也可 `--pnpm` / `SEEDARK_PNPM` 显式指定 |
 | `'node' 不是内部或外部命令`（pnpm build 阶段失败） | 走「node + `pnpm.mjs`」方式时 node 不在 PATH，而 `pnpm build` 会再起一层 shell 执行 `vite build` | 自动把 node 所在目录补进子进程 PATH |
 | fnpack 报 `Create tmp dir ...: Access is denied` / 打包中途 `open ...: Access is denied` | 进程默认临时目录受限，或缓存下来的 fnpack 二进制副本有问题 | 依次重试：默认临时目录 → 构建目录**之外**的独立临时目录（`.fnpack-scratch/`）→ fnpack 逐字节新副本；日志会打印第几次尝试成功 |
+| fnpack 1.3.3 报 `Compress ...: sync ...: Access is denied` | 1.3.3 的 Windows 构建在打包收尾 `sync` 只读句柄，Windows 的 `FlushFileBuffers` 对只读句柄返回 `ERROR_ACCESS_DENIED`（上游 bug，与证书无关） | 升级到 fnpack 1.3.4（已修复） |
 | fnpack 报 `Invalid version "4.1.4.1". Expected format: x.y.z[-r]` | 1.3.x 把 manifest 版本号收紧为 `x.y.z` / `x.y.z-<整数>` | 发版版本号已改为三段递增（`4.1.5`），`build.py` 会在打包前校验并给出提示 |
 | 应用中心不把新包识别为新版本 | `x.y.z-N` 的 `-N` 在 fnOS 里按预发布处理，不会大于 `x.y.z.N`；四段版本又被 fnpack 拒绝 | 用三段 `x.y.z` 并把第三段 +1（实测结论见「版本号规则」） |
 | fnpack 1.3.x 报 `Packing failed. Developer certificate is not configured.` | 1.3.x 起打包默认签名，本地没导入开发者证书 | 自动退回 `--nosign`；要正式签名先 `fnpack cert import -key developer.key -crt developer.crt` |

@@ -3,7 +3,7 @@
 build.py - Transmission for fnOS 统一打包脚本（跨平台，替代 build.ps1）
 
 用法:
-    python build.py [--app-version 4.1.5] [--transmission-version 4.1.4] [--arch arm64|amd64] [--nosign]
+    python build.py [--app-version 4.1.5] [--transmission-version 4.1.4] [--arch arm64|amd64]
     python build.py --seedark-src ../SeedArk             # 从本地 SeedArk 源码构建 WebUI
     python build.py --seedark-src ../SeedArk --skip-frontend   # 复用已构建的前端产物
     python build.py --pnpm /path/to/pnpm.mjs             # pnpm 不在 PATH 时显式指定
@@ -480,7 +480,7 @@ def _byte_copy(src, dst):
         shutil.copyfileobj(f, out, 1024 * 1024)
 
 
-def fnpack_build_flags(fnpack_path, force_nosign=False, nosign_reason="多段版本号需打包后改写 manifest"):
+def fnpack_build_flags(fnpack_path, force_nosign=False):
     """返回 `fnpack build` 需要的额外参数（主要是签名开关）。
 
     fnpack 1.3.x 起打包默认签名：本地没导入开发者证书（fnpack cert import）时
@@ -488,9 +488,8 @@ def fnpack_build_flags(fnpack_path, force_nosign=False, nosign_reason="多段版
     此时退回 `--nosign` 产出未签名包（本地安装/自建分发可用；应用中心上架需正式签名）。
     1.2.x 没有签名功能，也不认 --nosign，因此返回空列表。
 
-    force_nosign=True：强制不签名。两种情况会走到这里——
-      · 多段版本号需要在打包后改写 manifest（签名会失效），不签也得签；
-      · 调用方显式 `--nosign`（本地调试包，见 README「开发调试」）。
+    force_nosign=True：多段版本号需要在打包后改写 manifest（签名会失效），
+    所以不管有没有证书都必须 --nosign。
     """
     def _run(*args):
         try:
@@ -504,7 +503,7 @@ def fnpack_build_flags(fnpack_path, force_nosign=False, nosign_reason="多段版
         return []
 
     if force_nosign:
-        log(f"  使用 --nosign（不签名）：{nosign_reason}", "yellow")
+        log("  多段版本号需打包后改写 manifest → 使用 --nosign（不签名）", "yellow")
         return ["--nosign"]
 
     status = _run("cert", "status")
@@ -664,7 +663,6 @@ def main():
     parser.add_argument("--seedark-src", default="", help="从本地 SeedArk 源码目录构建 WebUI（需 Go + pnpm 11+），优先级高于 --webui-binary 与 release 下载")
     parser.add_argument("--skip-frontend", action="store_true", help="配合本地源码构建：跳过前端 pnpm 构建，复用已有 frontend/dist 或 backend/web/dist")
     parser.add_argument("--pnpm", default="", help="指定 pnpm（可执行文件，或 pnpm.mjs/pnpm.cjs 路径；等价于环境变量 SEEDARK_PNPM）。不指定则先在 PATH 找，再找 node + 常见位置的 pnpm CLI")
-    parser.add_argument("--nosign", action="store_true", help="强制生成未签名调试包（即使已导入开发者证书）；本地反复安装验证用，上架应用中心必须签名")
     parser.add_argument("--webui-binary", default="", help="直接使用指定路径的 linux seedark 二进制，跳过 SeedArk 下载")
     parser.add_argument("--seedark-release", action="store_true", help="跳过本地源码检测，强制从 SeedArk 最新 release 下载 WebUI")
     parser.add_argument("--list-versions", action="store_true", help="列出可用的 transmission 版本")
@@ -875,12 +873,7 @@ def main():
 
     fpk_out = os.path.join(BUILD_DIR, f"{app_name}.fpk")
 
-    if need_version_rewrite:
-        nosign_reason = "多段版本号需打包后改写 manifest，签名会失效"
-    else:
-        nosign_reason = "显式 --nosign，生成本地调试包"
-    fnpack_flags = fnpack_build_flags(fnpack_path, force_nosign=need_version_rewrite or args.nosign,
-                                      nosign_reason=nosign_reason)
+    fnpack_flags = fnpack_build_flags(fnpack_path, force_nosign=need_version_rewrite)
     ok, err = run_fnpack(fnpack_path, BUILD_DIR, fnpack_flags, fpk_name=f"{app_name}.fpk")
     if not ok:
         log("  ERROR: Build failed", "red")
