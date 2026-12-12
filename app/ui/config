@@ -1,13 +1,13 @@
 {
     ".url": {
-        "transmission.Application": {
+        "Transmission-SeedArk.Application": {
             "title": "Transmission",
             "icon": "images/icon_{0}.png",
             "type": "iframe",
             "protocol": "",
-            "gatewaySocket": "transmission.sock",
-            "gatewayPrefix": "/app/transmission",
-            "url": "/app/transmission/",
+            "gatewaySocket": "Transmission-SeedArk.sock",
+            "gatewayPrefix": "/app/Transmission-SeedArk",
+            "url": "/app/Transmission-SeedArk/",
             "allUsers": true
         }
     }

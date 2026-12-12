@@ -1,9 +1,13 @@
-appname = transmission
-version = 4.1.4-1
+appname = Transmission-SeedArk
+version = 4.1.4-2
 display_name = Transmission
 desc = <b>轻量级BitTorrent下载工具</b>，支持磁力链接、种子文件、DHT/PEX/LSD P2P网络。<br><br>✨ <b>全新现代 Web 界面</b>：基于 Go + React 重构的管理面板，WebSocket 实时推送、移动端优先、PWA 可安装。<br><br>🔐 <b>免密登录：</b>接入fnOS统一网关，登录系统后即可直接打开，无需设置账号密码。<br><br>🌐 <b>访问方式：</b>通过fnOS统一网关（桌面图标）访问，无需配置端口。<br><br>🔧 <b>端口修改：</b>如需自定义本机内部RPC端口，可在<b>应用设置</b>中修改。<br><br>🐛 <b>问题反馈：</b><a href="https://github.com/sushazhi/fnos-transmission/issues" target="_blank">GitHub Issues</a>
 
 # 系统要求
+# platform：仓库侧保留 all（表示两种架构都会构建），但**打包时会被按 --arch 改写成**
+# x86（amd64 包）/ arm（arm64 包）。官方文档：all 仅当应用包不含特定架构二进制时使用；
+# 单个 fpk 内含该架构的 ELF 二进制，声明 all 会被审核判为「声明支持双架构但只含单架构
+# 二进制」，上架审核不通过。
 platform = all
 os_min_version = 1.2.0401
 source = thirdparty
@@ -22,7 +26,7 @@ micro_app = true
 
 # 桌面图标配置
 desktop_uidir = ui
-desktop_applaunchname = transmission.Application
+desktop_applaunchname = Transmission-SeedArk.Application
 
 # 更新日志
-changelog = 更新日志<br>v4.1.4-1:<br>1. 安装包改用 fnOS 开发者证书签名（fnpack 1.3.4），应用中心安装与上架审核会校验签名来源<br>2. 版本号改为「4.1.4-N」
+changelog = 更新日志<br>v4.1.4-2:<br>1. 安装包按目标架构分别声明 platform（amd64 包为 x86、arm64 包为 arm），修复声明为 all 导致上架审核不通过的问题<br>2. 应用包名改为 Transmission-SeedArk（与商店登记包名一致），网关访问路径改为 /app/Transmission-SeedArk<br>3. 安装时自动继承旧版 transmission 的下载任务与设置（旧数据原样保留，不删除）<br>4. 安装包使用 fnOS 开发者证书签名（fnpack 1.3.4），应用中心安装与上架审核会校验签名来源<br>5. 移除「四段 4.1.4.0 视作 4.1.4-0」的版本归一化（对已装 4.1.4.0 的设备不生效，这批设备会在上游出新版本后收到提示）<br>6. 旧数据迁移与旧配置沿用的退役截止版本改为 4.1.5（4.1.5 整条线仍服务，4.1.6 起下线）<br>7. 修复 app/ui/images 下损坏的 PNG 图标，build.py 打包前校验 PNG 魔数

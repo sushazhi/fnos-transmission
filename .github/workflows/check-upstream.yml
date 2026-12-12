@@ -259,9 +259,13 @@ jobs:
               exit 1
             fi
             assets=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            # 资产名前缀必须取 appname（与 build-and-release.yml 的 PACKAGE_STEM 一致）
+            PACKAGE_STEM=$(grep "^appname = " manifest | cut -d'=' -f2- | sed 's/^ *//; s/ *$//' \
+              | tr -s ' \/:*?"<>|' '-')
+            PACKAGE_STEM="${PACKAGE_STEM:--}"
             missing=""
             for arch in arm64 amd64; do
-              printf '%s\n' "$assets" | grep -qx "transmission-${APP_VERSION}-${arch}.fpk" || missing="${missing} ${arch}"
+              printf '%s\n' "$assets" | grep -qx "${PACKAGE_STEM}-${APP_VERSION}-${arch}.fpk" || missing="${missing} ${arch}"
             done
             if [ -z "${missing}" ]; then
               echo "上游无更新，且 ${TAG} 的 Release 已含 arm64/amd64 包 —— 无需构建"

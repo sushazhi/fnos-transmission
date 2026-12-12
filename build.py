@@ -18,6 +18,7 @@ build.py - Transmission for fnOS 统一打包脚本（跨平台，替代 build.p
 """
 import argparse
 import datetime
+import glob
 import gzip
 import hashlib
 import io
@@ -217,6 +218,136 @@ def read_manifest_version():
     return read_manifest_key("version")
 
 
+def package_file_stem():
+    """产物文件名的前缀：取 manifest 的 appname（= 应用唯一标识）。
+
+    应用中心**按包名匹配**：上传的文件名必须与包内 appname 一致，否则报
+    「安装文件不属于当前应用，请上传包名一致的文件」。display_name 只是界面显示名，
+    不能用来命名产物。空格 / 路径分隔符等非法字符替换成 "-"。
+    """
+    name = read_manifest_key("appname") or "transmission"
+    stem = re.sub(r'[\\/:*?"<>|\s]+', "-", name).strip("-")
+    return stem or "transmission"
+
+
+def parse_verify_flags(argv):
+    """--verify 模式：`build.py --verify <fpk> [<fpk> ...]`，打印包内签名与校验和状态。
+
+    上架前自检用：应用中心若以「签名/结构」为由解析失败，先跑这个确认是哪一层不对。
+    """
+    fpk_paths = [a for a in argv if not a.startswith("-")]
+    if not fpk_paths:
+        log("用法: build.py --verify <package.fpk> [<package.fpk> ...]", "red")
+        return 2
+    failed = 0
+    for path in fpk_paths:
+        ok, lines = verify_fpk(path)
+        log(f"{path}", "cyan")
+        for line in lines:
+            log(f"  {line}", "green" if ok else "red")
+        if not ok:
+            failed = 1
+    return failed
+
+
+# 签名包里 fnpack 一定会写入的 META-INF 成员
+SIGNED_MEMBERS = ("META-INF/checksums.json", "META-INF/developer.crt", "META-INF/signature.json")
+
+
+def _fpk_binary_arch(app_tgz_bytes):
+    """从 app.tgz 内 app/bin/* 的 ELF 头判断架构，返回 'amd64' / 'arm64' / ''。
+
+    ELF e_machine：0x3E = x86-64，0xB7 = aarch64。
+    """
+    try:
+        with tarfile.open(fileobj=io.BytesIO(app_tgz_bytes), mode="r:gz") as a:
+            for m in a.getmembers():
+                if not m.isreg() or not m.name.startswith("app/bin/"):
+                    continue
+                head = a.extractfile(m).read(20)
+                if head[:4] != b"\x7fELF" or len(head) < 20:
+                    continue
+                machine = int.from_bytes(head[18:20], "little")
+                if machine == 0x3E:
+                    return "amd64"
+                if machine == 0xB7:
+                    return "arm64"
+    except Exception:
+        return ""
+    return ""
+
+
+def verify_fpk(path):
+    """检查 .fpk 的结构、manifest.checksum 与包内签名，返回 (ok, 逐行结论)。"""
+    lines = []
+    if not os.path.isfile(path):
+        return False, [f"文件不存在: {path}"]
+    try:
+        with gzip.open(path, "rb") as f:
+            raw = f.read()
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as t:
+            names = set(t.getnames())
+            if "manifest" not in names or "app.tgz" not in names:
+                return False, ["包结构不完整：缺少 manifest 或 app.tgz"]
+            man = t.extractfile("manifest").read().decode("utf-8")
+            app_bytes = t.extractfile("app.tgz").read()
+            meta = {n: t.extractfile(n).read() for n in SIGNED_MEMBERS if n in names}
+    except Exception as e:
+        return False, [f"解包失败（不是有效的 fpk）: {e}"]
+
+    ver = re.search(r"(?m)^version\s*=\s*(.*)$", man)
+    ck = re.search(r"(?m)^checksum\s*=\s*(\S+)", man)
+    name = re.search(r"(?m)^display_name\s*=\s*(.*)$", man)
+    plat = re.search(r"(?m)^platform\s*=\s*(.*)$", man)
+    lines.append(f"version      = {ver.group(1).strip() if ver else '(缺失)'}")
+    lines.append(f"display_name = {name.group(1).strip() if name else '(缺失)'}")
+    plat_val = plat.group(1).strip() if plat else ""
+    lines.append(f"platform     = {plat_val or '(缺失)'}")
+    size_mb = os.path.getsize(path) / 1024 / 1024
+    lines.append(f"size         = {size_mb:.1f} MiB")
+
+    ok = True
+
+    # platform 必须与包内二进制架构一致：审核会按此判断可安装性
+    pkg_arch = _fpk_binary_arch(app_bytes)
+    if pkg_arch:
+        want = {"amd64": "x86", "arm64": "arm"}[pkg_arch]
+        if plat_val == want:
+            lines.append(f"platform 与二进制架构一致：{plat_val}（{pkg_arch}）")
+        elif plat_val == "all":
+            lines.append(f"platform = all，但包内含 {pkg_arch} 二进制 —— 审核会判为不通过，应写 {want}")
+            ok = False
+        else:
+            lines.append(f"platform = {plat_val or '(缺失)'}，但包内是 {pkg_arch} 二进制 —— 应为 {want}")
+            ok = False
+    if ck:
+        match = hashlib.md5(app_bytes).hexdigest() == ck.group(1)
+        lines.append(f"checksum match: {match}")
+        ok = ok and match
+    else:
+        lines.append("checksum     = (缺失)")
+        ok = False
+
+    missing = [n for n in SIGNED_MEMBERS if n not in meta]
+    if missing:
+        lines.append(f"未签名：缺少 {', '.join(missing)}（--nosign 产物，不能上架）")
+        ok = False
+    else:
+        lines.append("签名文件齐全：META-INF/checksums.json + developer.crt + signature.json")
+        try:
+            sig = json.loads(meta["META-INF/signature.json"].decode("utf-8"))
+        except Exception:
+            sig = {}
+        fp = ""
+        for key in ("certificate_sha256", "cert_sha256", "fingerprint", "sha256", "certFingerprint"):
+            if isinstance(sig.get(key), str):
+                fp = sig[key].strip()
+                break
+        lines.append(f"signature.certificate_sha256 = {fp or '(未在 signature.json 中列出，以 fnpack cert status 为准)'}")
+        lines.append("提示：将该指纹与 `fnpack cert status` 的 SHA256 指纹逐段比对")
+    return ok, lines
+
+
 # 版本号形态：
 #   三段 x.y.z（fnpack 1.3.x 推荐，可签名）
 #   多段 x.y.z[.w...]（fnOS 认、但 fnpack 1.3.x 会拒绝，只能 1.2.x 打包且不能签名）
@@ -325,6 +456,43 @@ def get_daemon_candidates(target_version, arch):
         f"transmission-daemon-musl-{target_version}-{arch}",
         f"transmission-daemon-musl-{arch}",
     ]
+
+
+def transmission_asset_meta(target_version):
+    """取上游 release 的资产清单 -> {资产名: (size, sha256_hex)}；取不到返回空 dict。
+
+    走加速源下载时唯一的完整性依据就是 GitHub 给的 digest（与 SeedArk 下载同一套判据）。
+    拿不到清单（离线/限流）时返回空，调用方退回「ELF 魔数」这一层校验。
+    """
+    url = f"{TRANSMISSION_RELEASES_URL}/tags/v{target_version}"
+    try:
+        data = fetch_json(url)
+    except Exception as e:
+        log(f"  提示：无法获取 release v{target_version} 的资产清单（{e}），本轮只做 ELF 魔数校验", "yellow")
+        return {}
+    out = {}
+    for a in data.get("assets") or []:
+        name = a.get("name") or ""
+        if not name:
+            continue
+        out[name] = (int(a.get("size") or 0), _digest_hex(a.get("digest", "")))
+    return out
+
+
+def file_matches(path, size, sha256_hex):
+    """缓存文件是否就是我们要的那份：有 SHA-256 就比摘要，否则有 size 就比大小。"""
+    try:
+        if sha256_hex:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            return h.hexdigest() == sha256_hex
+        if size:
+            return os.path.getsize(path) == size
+    except OSError:
+        return False
+    return True
 
 
 def is_elf(path):
@@ -554,7 +722,7 @@ def run_fnpack(fnpack_path, build_dir, flags=(), log=log):
     逐字节复制成新副本后重跑。②的临时目录必须在打包目录之外：fnpack 会把打包目录整体
     拷进临时目录，临时目录若落在打包目录内就会无限递归复制（实测能把磁盘塞满同名副本）。
 
-    返回 (ok, error_text)；成功时 build_dir/transmission.fpk 已生成。
+    返回 (ok, error_text, fpk_path)；成功时 fpk_path 指向刚生成的包（名字跟随 appname）。
     """
     abs_build = os.path.abspath(build_dir)
     # 临时目录必须落在打包目录之外，否则 fnpack 会把临时目录自己拷进临时目录（无限递归）
@@ -579,9 +747,12 @@ def run_fnpack(fnpack_path, build_dir, flags=(), log=log):
             if os.name != "nt":
                 os.chmod(exe, 0o755)
 
-        fpk_out = os.path.join(abs_build, "transmission.fpk")
-        if os.path.exists(fpk_out):
-            os.remove(fpk_out)
+        # fnpack 1.3.4 的输出名跟随 manifest 的 appname（`cwd/<appname>.fpk`），
+        # 不是写死的 transmission.fpk；换 appname 后若还按旧名找会误判为失败。
+        # 打包前先记下目录里已有的 .fpk，打包后取「新增或刚被改写」的那一个。
+        before = {n: (os.path.getsize(os.path.join(abs_build, n)),
+                     os.path.getmtime(os.path.join(abs_build, n)))
+                  for n in os.listdir(abs_build) if n.endswith(".fpk")}
         log(f"  Running fnpack build... [{i}/3 {label}]", "gray")
         old_cwd = os.getcwd()
         os.chdir(abs_build)
@@ -590,18 +761,42 @@ def run_fnpack(fnpack_path, build_dir, flags=(), log=log):
         finally:
             os.chdir(old_cwd)
 
-        if os.path.exists(fpk_out) and os.path.getsize(fpk_out) > 0:
+        fpk_out = _newest_fpk(abs_build, before)
+        rc = proc.returncode
+        # 返回码与产物都要看：fnpack 失败时也可能留下一个非空的半成品 .fpk，
+        # 只凭「目录里出现了新 .fpk」判成功，会把坏包改名成正式产物发出去。
+        if rc == 0 and fpk_out and os.path.getsize(fpk_out) > 0:
             if i > 1:
                 log(f"  fnpack 成功（第 {i} 次尝试：{label}）", "green")
-            return True, ""
+            return True, "", fpk_out
 
-        err = _tail(proc, n=800)
+        if fpk_out and os.path.getsize(fpk_out) > 0:
+            err = f"fnpack 返回码 {rc}，但目录里出现了新 .fpk（疑似半成品）\n{_tail(proc, n=800)}"
+        else:
+            err = _tail(proc, n=800)
         log(f"    失败: {err.strip().splitlines()[-1][:200] if err.strip() else '无输出'}", "yellow")
         # 版本号格式不兼容属于确定性失败，重试只是白拷一遍打包目录，直接给出结论
         if "invalid version" in err.lower():
             log("    fnpack 1.3.x 只接受 x.y.z / x.y.z-<整数> 版本号，当前 manifest 版本号不兼容（详见 README）", "red")
-            return False, err
-    return False, err
+            return False, err, ""
+    return False, err, ""
+
+
+def _newest_fpk(abs_build, before):
+    """返回打包目录里本次 fnpack 产出（新增或大小/时间变化）的 .fpk 绝对路径，没有则空串。"""
+    candidates = []
+    for n in os.listdir(abs_build):
+        if not n.endswith(".fpk"):
+            continue
+        full = os.path.join(abs_build, n)
+        if not os.path.isfile(full) or os.path.getsize(full) == 0:
+            continue
+        stamp = (os.path.getsize(full), os.path.getmtime(full))
+        if before.get(n) != stamp:
+            candidates.append((os.path.getmtime(full), full))
+    if not candidates:
+        return ""
+    return max(candidates)[1]
 
 
 def build_seedark_from_src(src_dir, arch, out_path, skip_frontend=False, pnpm_cmd=None):
@@ -683,6 +878,9 @@ def build_seedark_from_src(src_dir, arch, out_path, skip_frontend=False, pnpm_cm
 
 
 def main():
+    if "--verify" in sys.argv[1:]:
+        sys.exit(parse_verify_flags(sys.argv[1:]))
+
     parser = argparse.ArgumentParser(description="Transmission for fnOS 统一打包脚本")
     parser.add_argument("--app-version", "-v", default="", help="应用版本号（默认读 manifest，覆盖输出文件名与包内 manifest 的 version 行）")
     parser.add_argument("--transmission-version", "-t", default="", help="指定 transmission-daemon 版本")
@@ -693,6 +891,7 @@ def main():
     parser.add_argument("--webui-binary", default="", help="直接使用指定路径的 linux seedark 二进制，跳过 SeedArk 下载")
     parser.add_argument("--seedark-release", action="store_true", help="跳过本地源码检测，强制从 SeedArk 最新 release 下载 WebUI")
     parser.add_argument("--list-versions", action="store_true", help="列出可用的 transmission 版本")
+    parser.add_argument("--verify", nargs="+", metavar="FPK", help="自检已生成的 fpk（结构 / checksum / 签名），不打包")
     args = parser.parse_args()
 
     arch = args.arch
@@ -713,6 +912,13 @@ def main():
 
     # 多段版本号：fnpack 1.3.x 只收三段，先按三段打包、打包后写回完整版本
     packaged_fnpk_version, need_version_rewrite = fnpack_manifest_version(app_version)
+    if packaged_fnpk_version is None:
+        # 例如 4.1.4.1.10-2：split_app_version 放过了，但 fnpack_manifest_version 两段正则
+        # 之间掉空返回 None。不拦的话会写出 `version = None`，fnpack 报 Invalid version "None"，
+        # 真实原因被掩盖。
+        log(f"ERROR: 应用版本号 {app_version!r} 无法转换成 fnpack 可接受的形态", "red")
+        log("       支持 x.y.z、x.y.z-N；多段版本（4.1.4.1.10）请用 x.y.z.w 形态且不带 -N", "red")
+        sys.exit(1)
     if need_version_rewrite:
         log(f"  {app_version} 是多段版本：交给 fnpack 的 version 用 {packaged_fnpk_version}，"
             "打包成功后写回完整版本号", "yellow")
@@ -752,8 +958,10 @@ def main():
 
     # [1/5] 构建目录
     log("[1/5] Setting up build directory...", "yellow")
-    # 清空旧 app 目录，避免切换 ui/web -> ui 后残留旧 ui/web 子目录
-    shutil.rmtree(os.path.join(BUILD_DIR, "app"), ignore_errors=True)
+    # 清空旧 app/cmd/config/wizard 目录：copy_tree 是合并复制（dirs_exist_ok=True），
+    # 只清 app 时，仓库里删掉的脚本/配置还会留在包里（例如正在退役的迁移脚本）。
+    for sub in ["app", "cmd", "config", "wizard"]:
+        shutil.rmtree(os.path.join(BUILD_DIR, sub), ignore_errors=True)
     for d in ["app/bin", "app/ui", "cmd", "config", "wizard"]:
         os.makedirs(os.path.join(BUILD_DIR, d), exist_ok=True)
     log("  Build directory ready", "green")
@@ -765,24 +973,41 @@ def main():
         if os.path.isdir(src):
             copy_tree(src, os.path.join(BUILD_DIR, sub))
     shutil.copy2(MANIFEST_FILE, BUILD_DIR)
-    # 交给 fnpack 的 manifest.version 与最终对外版本可能不同：
-    # fnpack 1.3.4 只接受 x.y.z[-r]，多段版本先用三段打包，成功后再写回（见 rewrite_fpk_version）
-    if packaged_fnpk_version != manifest_version:
-        build_manifest = os.path.join(BUILD_DIR, "manifest")
-        with open(build_manifest, "r", encoding="utf-8", newline="") as f:
-            lines = f.readlines()
-        for i, line in enumerate(lines):
-            if line.split("=", 1)[0].strip() == "version":
-                eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
-                lines[i] = f"version = {packaged_fnpk_version}{eol}"
-                break
+    # 打包用的 manifest 就地改写两项（仓库 manifest 不动）：
+    #   version  —— fnpack 1.3.4 只接受 x.y.z[-r]，多段版本先用三段打包、成功后写回（见 rewrite_fpk_version）
+    #   platform —— fnOS 按 fpk 声明的平台判断可安装性。一个 fpk 只含一个架构的 ELF 二进制，
+    #               按官方文档 all 仅用于「不含特定架构二进制」的包；声明 all 会被审核判为
+    #               「声明支持双架构但只含单架构二进制」，上架审核不通过。
+    platform_tag = {"arm64": "arm", "amd64": "x86"}[arch]
+    build_manifest = os.path.join(BUILD_DIR, "manifest")
+    with open(build_manifest, "r", encoding="utf-8", newline="") as f:
+        lines = f.readlines()
+    wrote_version = wrote_platform = False
+    for i, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        if body.lstrip().startswith("#"):
+            continue
+        key = body.split("=", 1)[0].strip()
+        eol = line[len(body):]
+        if key == "version" and packaged_fnpk_version != manifest_version:
+            lines[i] = f"version = {packaged_fnpk_version}{eol}"
+            wrote_version = True
+        elif key == "platform":
+            lines[i] = f"platform = {platform_tag}{eol}"
+            wrote_platform = True
+    if wrote_version or wrote_platform:
         with open(build_manifest, "w", encoding="utf-8", newline="") as f:
             f.writelines(lines)
+    if wrote_version:
         if need_version_rewrite:
             log(f"  Packaged manifest version: {manifest_version} -> {packaged_fnpk_version}"
                 f"（fnpack 只收三段，打包后写回 {app_version}）", "gray")
         else:
             log(f"  Packaged manifest version: {manifest_version} -> {packaged_fnpk_version}（仓库 manifest 未改动）", "gray")
+    if wrote_platform:
+        log(f"  Packaged manifest platform: {arch} -> {platform_tag}（单个 fpk 只含该架构二进制）", "gray")
+    else:
+        log("  WARN: manifest 中没有 platform 行，包将不带架构声明（审核可能不通过）", "yellow")
     for icon in ["ICON.PNG", "ICON_256.PNG"]:
         p = os.path.join(PROJECT_DIR, icon)
         if os.path.exists(p):
@@ -793,19 +1018,25 @@ def main():
     log("[3/5] Preparing transmission-daemon...", "yellow")
     daemon_target = os.path.join(BUILD_DIR, "app", "bin", "transmission-daemon")
     daemon_done = False
+    # 缓存文件名一律带目标版本号：早期用「无版本名」做候选时，取不到新资产会回退到
+    # transmission-daemon-musl-<arch>，而上一版本留下的同名缓存会被 is_elf() 接受，
+    # 于是「manifest 写 4.1.5、包内 daemon 是 4.1.4」这种错版本包能构建成功。
+    cache = os.path.join(BUILD_DIR, f"transmission-daemon-musl-{target_version}-{arch}")
+    assets = transmission_asset_meta(target_version)
     for name in get_daemon_candidates(target_version, arch):
-        cache = os.path.join(BUILD_DIR, name)
-        if os.path.exists(cache) and os.path.getsize(cache) > 0 and is_elf(cache):
+        size, sha = assets.get(name, (0, ""))
+        if (os.path.exists(cache) and os.path.getsize(cache) > 0 and is_elf(cache)
+                and file_matches(cache, size, sha)):
             shutil.copy2(cache, daemon_target)
-            log(f"  Using cached binary: {name}", "green")
+            log(f"  Using cached binary: {name}（已按 release 摘要校验）", "green")
             daemon_done = True
             break
         if os.path.exists(cache):
             os.remove(cache)
         url = f"{GITHUB_RELEASES_URL}/v{target_version}/{name}"
         log(f"  Trying {name}...", "gray")
-        # kind="elf"：下载侧就直接校验 ELF 魔数，代理返回的错误页不会被当成成功
-        if download_proxy(url, cache, name, kind="elf"):
+        # kind="elf"：下载侧直接校验 ELF 魔数；有 release digest 时再比 SHA-256
+        if download_proxy(url, cache, name, kind="elf", expected_sha256=sha, expected_size=size):
             shutil.copy2(cache, daemon_target)
             daemon_done = True
             break
@@ -863,6 +1094,18 @@ def main():
         p = os.path.join(PROJECT_DIR, "app", "ui", sub)
         if os.path.exists(p):
             copy_tree(p, os.path.join(ui_target, sub))
+    # 桌面图标必须是真 PNG：曾经 app/ui/images/*.png 被当成文本读写过一次，文件里
+    # 塞满了 U+FFFD（EF BF BD），魔数变成 `EF BF BD 50 4E 47`。build.py 原样复制、
+    # 打包也不校验，于是坏图标一路进了 4.1.4-1 的正式包，装到设备上桌面图标是空白。
+    # 这里在打包前硬校验，坏文件直接让构建失败，别再发出去。
+    for icon in sorted(glob.glob(os.path.join(ui_target, "images", "*.png"))):
+        with open(icon, "rb") as f:
+            magic = f.read(8)
+        if magic[:8] != b"\x89PNG\r\n\x1a\n":
+            log(f"  ERROR: 图标不是合法 PNG: {icon}（魔数 {magic.hex(' ')}）", "red")
+            log("         app/ui/images/ 下的 png 必须是原始二进制，不能用文本编辑器改；"
+                "从 git 历史或旧包 appcenter 目录取回原文件。", "red")
+            sys.exit(1)
     log("  WebUI ready", "green")
 
     # [5/5] 构建 fpk
@@ -881,15 +1124,14 @@ def main():
     if get_platform() != "windows":
         os.chmod(fnpack_path, 0o755)
 
-    fpk_out = os.path.join(BUILD_DIR, "transmission.fpk")
-
     fnpack_flags = fnpack_build_flags(fnpack_path, force_nosign=need_version_rewrite)
-    ok, err = run_fnpack(fnpack_path, BUILD_DIR, fnpack_flags)
+    ok, err, fpk_out = run_fnpack(fnpack_path, BUILD_DIR, fnpack_flags)
     if not ok:
         log("  ERROR: Build failed", "red")
         if err:
             log("  " + err[:2000], "red")
         sys.exit(1)
+    log(f"  fnpack 产出: {os.path.basename(fpk_out)}", "gray")
 
     # 多段版本号：把完整版本写回包内 manifest（fnpack 只接受三段）
     if need_version_rewrite:
@@ -899,7 +1141,8 @@ def main():
             sys.exit(1)
         log(f"  已把包内 manifest.version 写回 {app_version}", "green")
 
-    final_name = f"transmission-{app_version}-{arch}.fpk"
+    pkg_stem = package_file_stem()
+    final_name = f"{pkg_stem}-{app_version}-{arch}.fpk"
     shutil.move(fpk_out, os.path.join(PROJECT_DIR, final_name))
     log("  Build successful!", "green")
 

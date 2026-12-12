@@ -19,6 +19,7 @@ chown -R package:package "$TRIM_PKGVAR" 2>/dev/null || true
 CONFIG_DIR="${TRIM_PKGVAR}/settings.json"
 CURRENT_USERNAME="transmission"
 CURRENT_SAVE_PATH="/vol1/@appshare/transmission/downloads/"
+CURRENT_PORT="9091"
 
 if [ -f "$CONFIG_DIR" ]; then
     echo "配置文件已存在: $CONFIG_DIR"
@@ -45,13 +46,28 @@ except Exception:
     print('/vol1/@appshare/transmission/downloads/')
 " 2>/dev/null)
     [ -z "$CURRENT_SAVE_PATH" ] && CURRENT_SAVE_PATH="/vol1/@appshare/transmission/downloads/"
+
+    # 读取当前 RPC 端口（回填到向导）：不回填的话，只改用户名/密码这类操作
+    # 也会被向导默认值 9091 覆盖，把用户自定义过的端口悄悄改回去。
+    CURRENT_PORT=$(python3 -c "
+import json,sys
+try:
+    c=json.load(open('$CONFIG_DIR'))
+    print(c.get('rpc-port','') or 9091)
+except Exception:
+    print(9091)
+" 2>/dev/null)
+    [ -z "$CURRENT_PORT" ] && CURRENT_PORT="9091"
 else
     echo "未找到现有配置"
 fi
 
-echo "wizard_rpc_username=${CURRENT_USERNAME}"
+# 用户名/密码留空表示「保持不变」，所以这里不回填用户名（回填会被当成必填值原样写回）。
+# 当前实际用户名只写进日志，方便排查。
+echo "wizard_rpc_username="
 echo "wizard_save_path=${CURRENT_SAVE_PATH}"
+echo "wizard_webui_port=${CURRENT_PORT}"
 
-echo "当前配置: 用户名=${CURRENT_USERNAME}, 下载目录=${CURRENT_SAVE_PATH}"
+echo "当前配置: 用户名=${CURRENT_USERNAME}, 下载目录=${CURRENT_SAVE_PATH}, 端口=${CURRENT_PORT}"
 echo "Transmission 配置初始化完成"
 exit 0

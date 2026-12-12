@@ -2,7 +2,35 @@
 # cmd/main - Transmission应用生命周期管理脚本
 
 APP_NAME="transmission-daemon"
-BIN_DIR="${TRIM_APPDEST}/bin"
+
+# BIN_DIR 自适应
+#
+# TRIM_APPDEST 的取值在不同调用场景下不一致，实测有两种：
+#   应用中心调用   -> /var/apps/{appname}          （其下没有 bin/，只有 target 软链）
+#   生命周期脚本内 -> /var/apps/{appname}/target   （其下有 bin/）
+# 早期直接拼 ${TRIM_APPDEST}/bin，在应用中心场景下找不到二进制，
+# error_exit 退出后进程不存在、日志也没有，表现为网关 Bad Gateway 且完全无法排查。
+#
+# 这里逐个候选路径探测，取第一个真正含 transmission-daemon 的。
+resolve_bin_dir() {
+    local cand
+    for cand in \
+        "${TRIM_APPDEST}/bin" \
+        "${TRIM_APPDEST}/target/bin" \
+        "/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/target/bin" \
+        "/vol1/@appcenter/${TRIM_APPNAME:-Transmission-SeedArk}/bin"
+    do
+        if [ -d "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    # 都不存在时返回原始拼法，让后续报错信息指向最可能的路径
+    echo "${TRIM_APPDEST}/bin"
+    return 1
+}
+BIN_DIR="$(resolve_bin_dir)"
+
 DATA_DIR="${TRIM_PKGVAR}"
 CONFIG_DIR="${DATA_DIR}/settings.json"
 PID_FILE="${TRIM_PKGTMP}/${APP_NAME}.pid"
@@ -13,14 +41,15 @@ LOG_FILE="${TRIM_PKGVAR}/${APP_NAME}.log"
 MANAGER_BIN="${BIN_DIR}/seedark"
 MANAGER_PID_FILE="${TRIM_PKGTMP}/${APP_NAME}-manager.pid"
 MANAGER_DATA_DIR="${DATA_DIR}/manager"
-GATEWAY_SOCK="${TRIM_APPDEST}/transmission.sock"
-GATEWAY_PREFIX="/app/transmission"
+# 网关 socket 与路径前缀跟 appname 保持一致（fnOS 按 appname 分配 /var/apps/{appname}）
+GATEWAY_SOCK="${TRIM_APPDEST}/Transmission-SeedArk.sock"
+GATEWAY_PREFIX="/app/Transmission-SeedArk"
 
 # MCP 专用直连端口（AI 客户端经该端口直连 /mcp，绕过统一网关；0 关闭；可被环境变量覆盖）
 MCP_PORT="${MCP_PORT:-9094}"
 
 # daemon RPC 端口（内部值，不暴露给用户；manager 通过 SA_URL 连接此端口）
-WEBUI_PORT="9090"
+WEBUI_PORT="9091"
 
 # 检查环境变量
 if [ -z "$TRIM_APPDEST" ]; then
@@ -33,21 +62,90 @@ if [ -z "$TRIM_APPDEST" ]; then
 fi
 
 # 写入错误日志并退出
+#
+# 关键：同时写 stderr 和 TRIM_TEMP_LOGFILE。
+# 真机排查教训——早期只写日志文件，而日志文件所在的目录可能不可写、
+# 或调用方没传 TRIM_TEMP_LOGFILE，导致启动失败时"完全没有输出"，
+# 只能看到应用中心显示 running 但进程不存在，极难定位。
 ERROR_LOG="${TRIM_TEMP_LOGFILE:-/tmp/${APP_NAME}_error.log}"
 error_exit() {
     local message="$1"
     local exit_code="${2:-1}"
-    echo "$message" > "$ERROR_LOG"
+    echo "$message" >&2
+    { echo "$message" > "$ERROR_LOG"; } 2>/dev/null || true
+    # 兜底：TRIM_TEMP_LOGFILE 不可写时落到 /tmp，保证一定有痕迹
+    if [ ! -s "$ERROR_LOG" ]; then
+        echo "$message" > "/tmp/${APP_NAME}_error.log" 2>/dev/null || true
+    fi
     exit $exit_code
 }
 
 read_transmission_port() {
     if [ -f "$CONFIG_DIR" ]; then
-        PORT_FROM_CONFIG=$(python3 -c "import json; c=json.load(open('$CONFIG_DIR')); print(c.get('rpc-port',0))" 2>/dev/null)
+        # 路径经 argv 传给 python，不拼进源码：拼进去时路径含单引号会直接语法错误。
+        PORT_FROM_CONFIG=$(python3 - "$CONFIG_DIR" << 'PYEOF' 2>/dev/null
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding='utf-8')).get('rpc-port', 0))
+except Exception:
+    pass
+PYEOF
+)
         if [ -n "$PORT_FROM_CONFIG" ] && [ "$PORT_FROM_CONFIG" -gt 0 ] 2>/dev/null; then
             WEBUI_PORT="$PORT_FROM_CONFIG"
         fi
     fi
+}
+
+# pid 文件里的 PID 可能是掉电/崩溃后残留、被系统复用给别的进程。
+# 只凭 `ps -p` 判「本应用在运行」会让 start 假成功（应用中心 running、网关 502），
+# 或让 stop 去 kill -9 一个无关进程。判定必须核对进程命令行里的本包 config-dir。
+pid_is_our_daemon() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    ps -p "$pid" >/dev/null 2>&1 || return 1
+    ps -o args= -p "$pid" 2>/dev/null | grep -Fq -- "--config-dir ${DATA_DIR}"
+}
+
+# 修正历史配置里的路径问题（端口不在这里改）
+#
+# 旧包 transmission 与本包可同时运行。沿用旧配置会带来两类问题：
+#   1) pidfile 指向旧包目录 -> 本包用户写不进，daemon 启动即失败且不报日志
+#      （真机实测：ERR daemon.cc:937 Couldn't save '...': Permission denied）
+#   2) incomplete-dir 同理
+#
+# 端口**不在这里强制覆盖**：用户可能在应用设置里自定义过端口，无条件改写会把
+# 用户的选择冲掉。端口冲突由 check_port_available 在启动前检测并明确报错，
+# 由用户决定改端口还是停掉占用者。
+normalize_ports() {
+    [ -f "$CONFIG_DIR" ] || return 0
+    python3 - "$CONFIG_DIR" "$PID_FILE" "$DATA_DIR" << 'PYEOF' 2>/dev/null || return 0
+import json, sys
+path = sys.argv[1]
+want_pidfile = sys.argv[2] if len(sys.argv) > 2 else ""
+data_dir = sys.argv[3] if len(sys.argv) > 3 else ""
+try:
+    cfg = json.load(open(path, encoding='utf-8'))
+except Exception:
+    sys.exit(0)
+changed = False
+# pidfile 必须在本包自己的临时目录下，否则 daemon 无法启动
+if want_pidfile and cfg.get("pidfile") != want_pidfile:
+    cfg["pidfile"] = want_pidfile
+    changed = True
+# incomplete-dir 必须指向本包数据目录，避免跨包写入失败
+want_inc = (data_dir + "/incomplete") if data_dir else ""
+if want_inc and cfg.get("incomplete-dir") and cfg.get("incomplete-dir") != want_inc:
+    cfg["incomplete-dir"] = want_inc
+    changed = True
+if changed:
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, indent=4, ensure_ascii=False)
+    except Exception:
+        pass
+PYEOF
+    return 0
 }
 
 write_rpc_secret() {
@@ -119,12 +217,15 @@ if pwd.startswith("{"):
     # 密码已被 daemon 加密写回（hash 形式，不可逆）
     secret = read_secret()
     if secret:
-        # 用 .rpc_secret 中的明文回写 settings.json，确保与 daemon 当前密码一致
-        if cfg.get("rpc-password") != secret[1] or cfg.get("rpc-username") != secret[0]:
-            cfg["rpc-username"] = secret[0]
+        # 明文密码只能从 .rpc_secret 取；用户名以 settings.json 为准。
+        # 这里曾经一律用 secret[0] 覆盖 settings.json 的用户名：设置页「只改用户名」
+        # （密码留空=不改）就会被下一次写回悄悄还原，界面显示改成功、实际没变。
+        user = (cfg.get("rpc-username") or "").strip() or secret[0]
+        if cfg.get("rpc-password") != secret[1] or cfg.get("rpc-username") != user:
+            cfg["rpc-username"] = user
             cfg["rpc-password"] = secret[1]
             save_cfg(cfg)
-        write_secret(secret[0], secret[1])
+        write_secret(user, secret[1])
     else:
         # 无明文可用：生成新的随机内部凭证
         new_pwd = secrets.token_urlsafe(18)
@@ -295,15 +396,63 @@ stop_manager() {
     echo "seedark stopped"
 }
 
+# ---------------------------------------------------------------------------
+# 端口占用检测
+#
+# 历史教训：appname 从 transmission 改为 Transmission-SeedArk 后，fnOS 视为两个
+# 独立应用，允许同时运行。早期两个包的默认端口相同（9090/51413），旧包占住端口
+# 会让新包 daemon 静默启动失败，表现为网关 Bad Gateway——而安装流程一切正常，
+# 排查时非常容易被误导。
+#
+# 曾尝试「新包启动时停掉旧包」，但**这条路走不通**：
+#   config/privilege 是 run-as=package，新包以自己的用户（如 uid 980）运行，
+#   旧包进程属于另一个用户（uid 990）。跨用户 kill 在系统层面被拒绝，
+#   pkill 静默失败，代码看起来执行了其实什么也没做。
+#   官方文档明确 package 用户是隔离的；用 root 能解决但会放大安全风险，不可取。
+#
+# 现在的方案：**新包使用独立端口**（9091/51414），从根上不与旧包冲突。
+# 这里只做启动前自检，端口被占时给出明确错误，而不是静默失败。
+# ---------------------------------------------------------------------------
+check_port_available() {
+    local port="$1" label="$2"
+
+    # ss 优先（fnOS 自带），没有就用 netstat 兜底
+    local in_use=0
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
+    fi
+
+    if [ "$in_use" -eq 1 ]; then
+        echo "错误：${label}端口 ${port} 已被占用" > "$ERROR_LOG"
+        echo "可能原因：旧版 transmission 应用仍在运行，或其他程序占用了该端口。" >> "$ERROR_LOG"
+        echo "请在「应用中心」停止旧版 transmission 后重新启动本应用，" >> "$ERROR_LOG"
+        echo "或在「应用设置」中把本应用的端口改成未被占用的值。" >> "$ERROR_LOG"
+        echo "错误：${label}端口 ${port} 已被占用，请先停止旧版 transmission 应用"
+        return 1
+    fi
+    return 0
+}
+
 start() {
-    # 检查是否已运行
+    # 检查是否已运行（PID 必须是本包 daemon，见 pid_is_our_daemon）
     if [ -f "$PID_FILE" ]; then
-        PID=$(cat "$PID_FILE")
-        if ps -p "$PID" > /dev/null 2>&1; then
+        PID=$(cat "$PID_FILE" 2>/dev/null)
+        if pid_is_our_daemon "$PID"; then
             echo "${APP_NAME} 正在运行 (PID: $PID)"
+            # daemon 活着不代表面板活着：manager 崩溃后不会自启，这里补一次
+            start_manager || echo "警告：seedark 未启动，WebUI 不可用（详见 $LOG_FILE）" >> "$LOG_FILE"
             return 0
         fi
         rm -f "$PID_FILE"
+    fi
+
+    # 启动前归一化端口（修正沿用旧配置带来的 9090 冲突），再自检可用性
+    normalize_ports
+    read_transmission_port
+    if ! check_port_available "$WEBUI_PORT" "RPC"; then
+        return 1
     fi
 
     # 创建必要目录（权限不足时自动修复或降级）
@@ -325,8 +474,15 @@ start() {
     mkdir -p "${DATA_DIR}/resume"
 
     # 检查可执行文件
+    #
+    # 报错必须带上实际路径，否则无法判断是 TRIM_APPDEST 传错（指向 /var/apps/X
+    # 而非 /var/apps/X/target），还是二进制真的缺失。真机上就是靠这条信息才定位到
+    # 「TRIM_APPDEST 少了 target 一级」的问题。
     if [ ! -x "$BIN_DIR/transmission-daemon" ]; then
-        error_exit "错误：transmission-daemon未找到或不可执行"
+        error_exit "错误：transmission-daemon 未找到或不可执行
+  期望路径: $BIN_DIR/transmission-daemon
+  TRIM_APPDEST=$TRIM_APPDEST
+  bin 目录内容: $(ls -1 "$BIN_DIR" 2>/dev/null | tr '\n' ' ' || echo '(目录不存在)')"
     fi
 
     # 只在配置文件不存在时创建
@@ -357,8 +513,8 @@ start() {
     "lpd-enabled": true,
     "encryption": 1,
     "peer-limit-global": 200,
-    "peer-port": 51413,
-    "peer-port-random-on-start": true,
+    "peer-port": 51414,
+    "peer-port-random-on-start": false,
     "bind-address-ipv6": "::",
     "rpc-enabled": true,
     "rpc-authentication-required": false,
@@ -421,9 +577,13 @@ EOF
     for i in $(seq 1 25); do
         if [ -f "$PID_FILE" ]; then
             PID=$(cat "$PID_FILE")
-            if ps -p "$PID" > /dev/null 2>&1; then
+            if pid_is_our_daemon "$PID"; then
                 echo "${APP_NAME} 启动成功 (PID: $PID)"
-                start_manager
+                # 面板起不来不等于应用启动失败（daemon 已在跑），但必须留痕：
+                # 只 echo 到 stdout 时 fnOS 侧看不到，用户只看到网关 502。
+                if ! start_manager; then
+                    echo "警告：seedark 未启动，WebUI 不可用（详见 $LOG_FILE）" | tee -a "$LOG_FILE" >&2
+                fi
                 return 0
             fi
         fi
@@ -435,14 +595,24 @@ EOF
 stop() {
     stop_manager
 
-    # 查找进程
+    # 查找进程（pid 文件里的 PID 可能被系统复用给别的进程，先核对身份再 kill）
     PID=""
     if [ -f "$PID_FILE" ]; then
         PID=$(cat "$PID_FILE" 2>/dev/null)
+        pid_is_our_daemon "$PID" || PID=""
     fi
 
     if [ -z "$PID" ] || ! ps -p "$PID" > /dev/null 2>&1; then
-        PID=$(pgrep -f "transmission-daemon.*--config-dir" 2>/dev/null | head -1)
+        # 精确匹配本包的 config-dir（ps + grep -F 字面量），避免误判/误杀旧包进程
+        PID=$(ps -eo pid=,args= 2>/dev/null \
+              | grep -F "transmission-daemon" \
+              | grep -F -- "--config-dir ${DATA_DIR}" \
+              | grep -vF -- "--config-dir ${DATA_DIR}/" \
+              | awk '{print $1}' | head -1)
+        [ -z "$PID" ] && PID=$(ps -eo pid=,args= 2>/dev/null \
+              | grep -F "transmission-daemon" \
+              | grep -F -- "--config-dir ${DATA_DIR}/" \
+              | awk '{print $1}' | head -1)
     fi
 
     if [ -z "$PID" ]; then
@@ -485,14 +655,38 @@ status() {
     PID=""
 
     if [ -f "$PID_FILE" ]; then
-        PID=$(cat "$PID_FILE")
-        if ps -p "$PID" > /dev/null 2>&1; then
+        PID=$(cat "$PID_FILE" 2>/dev/null)
+        if pid_is_our_daemon "$PID"; then
             RUNNING=true
+        else
+            PID=""   # 残留/复用的 PID 不能当成「在运行」，交给下面的 config-dir 扫描
         fi
     fi
 
+    # 兜底检测：必须精确匹配【本包自己的 config-dir】
+    #
+    # 早期这里用 "transmission-daemon.*--config-dir" 这种宽泛匹配，会命中
+    # 旧包 transmission 的进程（--config-dir /vol1/@appdata/transmission）。
+    # 后果非常隐蔽：
+    #   status 误报「正在运行」-> 应用中心跳过 start -> 本包 daemon 从未启动
+    #   -> 网关拿不到 socket -> Bad Gateway
+    # 而应用中心界面显示 running，看起来一切正常，极难排查。
+    #
+    # 注意：pgrep -f 里用 \$ 锚定在部分实现下不生效（实测匹配不到），
+    # 改为取 ps 输出后用 grep -F 做字面量精确匹配，最稳。
     if [ "$RUNNING" = false ]; then
-        PID=$(pgrep -f "transmission-daemon.*--config-dir" 2>/dev/null | head -1)
+        PID=$(ps -eo pid=,args= 2>/dev/null \
+              | grep -F "transmission-daemon" \
+              | grep -F -- "--config-dir ${DATA_DIR}" \
+              | grep -vF -- "--config-dir ${DATA_DIR}/" \
+              | awk '{print $1}' | head -1)
+        # 若 config-dir 带尾斜杠，再补一次
+        if [ -z "$PID" ]; then
+            PID=$(ps -eo pid=,args= 2>/dev/null \
+                  | grep -F "transmission-daemon" \
+                  | grep -F -- "--config-dir ${DATA_DIR}/" \
+                  | awk '{print $1}' | head -1)
+        fi
         if [ -n "$PID" ]; then
             RUNNING=true
         fi

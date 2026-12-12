@@ -141,15 +141,17 @@ if [ "$BACKUP_EXISTS" = true ]; then
     fi
 
     # 修复数据目录权限（确保可写）
+    # .rpc_secret 是 RPC 明文口令，必须 0600：下面的 644 循环要排除它。
     chown -R package:package "$DATA_DIR" 2>/dev/null || true
     chmod 755 "$DATA_DIR" 2>/dev/null || true
     find "$DATA_DIR" -type d -exec chmod 755 {} \; 2>/dev/null || true
-    find "$DATA_DIR" -type f -exec chmod 644 {} \; 2>/dev/null || true
-    
-    # 确保临时目录权限正确
+    find "$DATA_DIR" -type f ! -name '.rpc_secret' -exec chmod 644 {} \; 2>/dev/null || true
+    [ -f "$DATA_DIR/.rpc_secret" ] && chmod 600 "$DATA_DIR/.rpc_secret" 2>/dev/null || true
+
+    # 确保临时目录权限正确（700：pid 文件在此目录，世界可写可被预置软链/伪造 pid）
     if [ -n "$TRIM_PKGTMP" ]; then
         chown -R package:package "$TRIM_PKGTMP" 2>/dev/null || true
-        chmod 777 "$TRIM_PKGTMP" 2>/dev/null || true
+        chmod 700 "$TRIM_PKGTMP" 2>/dev/null || true
     fi
 else
     # 检查是否有真实数据
@@ -164,11 +166,12 @@ else
     
     if [ "$CONFIG_EXISTS" = true ]; then
         echo "发现现有数据，使用当前数据"
-        # 修复数据目录权限（确保可写）
+        # 修复数据目录权限（确保可写；.rpc_secret 单独 0600，见上面的说明）
         chown -R package:package "$DATA_DIR" 2>/dev/null || true
         chmod 755 "$DATA_DIR" 2>/dev/null || true
         find "$DATA_DIR" -type d -exec chmod 755 {} \; 2>/dev/null || true
-        find "$DATA_DIR" -type f -exec chmod 644 {} \; 2>/dev/null || true
+        find "$DATA_DIR" -type f ! -name '.rpc_secret' -exec chmod 644 {} \; 2>/dev/null || true
+        [ -f "$DATA_DIR/.rpc_secret" ] && chmod 600 "$DATA_DIR/.rpc_secret" 2>/dev/null || true
     else
         echo "无备份且无现有数据，保持默认配置"
         mkdir -p "$(dirname "$CONFIG_DIR")"
@@ -200,9 +203,12 @@ echo ""
 echo "[完成] 启动服务..."
 
 # 查找main脚本
+# 包内 cmd/* 无执行位（实测 fpk 为 0666），所以判定用 -f、调用用 bash；
+# 兜底路径按 appname 拼，绝不能指向旧包 /var/apps/transmission（两包可共存，指错会拉起旧包服务）。
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MAIN_SCRIPT=""
-for path in "${TRIM_APPDEST}/cmd/main" "${TRIM_PKGETC}/../cmd/main" "/var/apps/transmission/cmd/main"; do
-    if [ -x "$path" ]; then
+for path in "${SCRIPT_DIR}/main" "${TRIM_APPDEST}/cmd/main" "/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/main"; do
+    if [ -f "$path" ]; then
         MAIN_SCRIPT="$path"
         break
     fi
@@ -211,12 +217,12 @@ done
 if [ -n "$MAIN_SCRIPT" ]; then
     # 同步/修复网关免密凭证：升级后 settings.json 密码通常已是 hash，
     # 若 .rpc_secret 缺失则重建随机内部凭证，避免升级后打开桌面图标弹认证框
-    "$MAIN_SCRIPT" write_secret 2>/dev/null || true
+    bash "$MAIN_SCRIPT" write_secret || echo "警告：凭证同步失败，网关免密可能失效" >&2
     # IPv6 绑定归一化：老配置里 bind-address-ipv6 缺失或为空时会被 daemon 绑到「启动时探测到的
     # 全局单播 IPv6 具体地址」，地址变更后不会重绑（transmission#873），必须重启应用才恢复；
     # 归一化为 :: 即可自动跟随地址变化。用户显式填写的具体地址保留不动。
-    "$MAIN_SCRIPT" fix_ipv6_bind || true
-    "$MAIN_SCRIPT" start
+    bash "$MAIN_SCRIPT" fix_ipv6_bind || true
+    bash "$MAIN_SCRIPT" start
     EXIT_CODE=$?
 else
     error_exit "错误：未找到 main 脚本，启动失败"
@@ -228,7 +234,7 @@ if [ $EXIT_CODE -eq 0 ]; then
     echo "Transmission 升级成功完成！"
     echo "=================================="
     echo ""
-    echo "网关模式: /app/transmission -> 127.0.0.1:8080 (seedark)"
+    echo "网关模式: /app/Transmission-SeedArk（经 fnOS 网关 unix socket，无 TCP 端口）"
     exit 0
 else
     echo ""

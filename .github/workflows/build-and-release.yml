@@ -72,7 +72,13 @@ jobs:
           echo "APP_VERSION=${APP_VERSION}" >> $GITHUB_ENV
           echo "TRANSMISSION_VERSION=${TRANSMISSION_VERSION}" >> $GITHUB_ENV
           echo "IS_RELEASE_VERSION=${IS_RELEASE_VERSION}" >> $GITHUB_ENV
-          echo "Read APP_VERSION=${APP_VERSION}, TRANSMISSION_VERSION=${TRANSMISSION_VERSION}"
+          # 产物文件名前缀必须取 appname（包唯一标识）：应用中心按包名匹配，
+          # 文件名与包内 appname 不一致会上传失败（「安装文件不属于当前应用」）。
+          PACKAGE_STEM=$(grep "^appname = " manifest | cut -d'=' -f2- | sed 's/^ *//; s/ *$//' \
+            | tr -s ' \\/:*?"<>|' '-')
+          PACKAGE_STEM="${PACKAGE_STEM:--}"
+          echo "PACKAGE_STEM=${PACKAGE_STEM}" >> $GITHUB_ENV
+          echo "Read APP_VERSION=${APP_VERSION}, TRANSMISSION_VERSION=${TRANSMISSION_VERSION}, PACKAGE_STEM=${PACKAGE_STEM}"
 
       - name: Write musl static build script
         run: |
@@ -291,14 +297,27 @@ jobs:
           else
             echo "::warning::未配置 FNPACK_KEY/FNPACK_CRT，生成未签名 fpk（--nosign）；上架应用中心必须签名"
           fi
+          # platform 必须按目标架构声明：单个 fpk 只含该架构的 ELF 二进制，
+          # 官方文档规定 all 仅用于「不含特定架构二进制」的包，声明 all 会导致上架审核不通过。
+          # 只改本工作区副本，仓库 manifest 仍是 all（表示两种架构都会构建）。
+          case "${{ matrix.arch }}" in
+            amd64) PLATFORM_TAG=x86 ;;
+            arm64) PLATFORM_TAG=arm ;;
+            *) echo "ERROR: 未知架构 ${{ matrix.arch }}"; exit 1 ;;
+          esac
+          sed -i "s/^platform[[:space:]]*=.*/platform = ${PLATFORM_TAG}/" manifest
+          echo "manifest platform -> ${PLATFORM_TAG}"
+          grep '^platform' manifest
+
           # fnpack 失败时退出码不一定是非 0，统一用产物是否存在判断
           ./fnpack build ${FNPACK_SIGN_ARGS} -d . || true
-          if [ ! -s transmission.fpk ]; then
-            echo "ERROR: fnpack 未产出 transmission.fpk"
+          if [ ! -s "${PACKAGE_STEM}.fpk" ]; then
+            echo "ERROR: fnpack 未产出 ${PACKAGE_STEM}.fpk"
+            ls -1 *.fpk 2>/dev/null || echo "（目录里没有任何 .fpk）"
             exit 1
           fi
-          PACKAGE_NAME="transmission-${APP_VERSION}-${{ matrix.arch }}.fpk"
-          mv transmission.fpk "${PACKAGE_NAME}"
+          PACKAGE_NAME="${PACKAGE_STEM}-${APP_VERSION}-${{ matrix.arch }}.fpk"
+          mv "${PACKAGE_STEM}.fpk" "${PACKAGE_NAME}"
           echo "PACKAGE_NAME=${PACKAGE_NAME}" >> $GITHUB_ENV
 
       - name: Create SHA256 checksums
@@ -358,7 +377,7 @@ jobs:
           echo "Publishing release..."
           RELEASE_TAG="${{ github.ref_name }}"
           ARCH="${{ matrix.arch }}"
-          PACKAGE="transmission-${APP_VERSION}-${ARCH}.fpk"
+          PACKAGE="${PACKAGE_STEM}-${APP_VERSION}-${ARCH}.fpk"
 
           # Create the release if it doesn't exist yet (race-safe for parallel matrix jobs)
           if gh release create "$RELEASE_TAG" \

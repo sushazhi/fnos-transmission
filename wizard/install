@@ -12,11 +12,15 @@
       },
       {
         "type": "tips",
-        "helpText": "🌐 <b>访问地址：</b>通过fnOS桌面图标打开，或访问 http://<NAS_IP>:5666/app/transmission/transmission/web/"
+        "helpText": "🌐 <b>访问地址：</b>通过fnOS桌面图标打开，或访问 http://<NAS_IP>:5666/app/Transmission-SeedArk/"
       },
       {
         "type": "tips",
         "helpText": "🐛 <b>问题反馈：</b><a href='https://github.com/sushazhi/fnos-transmission/issues' target='_blank'>GitHub Issues</a>"
+      },
+      {
+        "type": "tips",
+        "helpText": "🔄 <b>数据迁移：</b>如果本机装过旧版本的 Transmission（包名 transmission），安装时会自动把原有的下载任务、种子和设置复制过来。旧数据会原样保留，确认新版本正常后可自行清理。"
       }
     ]
   },

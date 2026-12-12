@@ -4,43 +4,41 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "💡 <b>设置WebUI访问用户名和密码</b>，保存后将重启应用使配置生效"
+        "helpText": "✅ <b>统一网关免密：</b>默认登录 fnOS 后即可直接打开，无需输入账号密码"
+      },
+      {
+        "type": "tips",
+        "helpText": "⚠️ <b>可选高级设置：</b>如需手动设置 WebUI 账号密码（用于非网关的远程访问等），可在此填写；留空则保持当前凭证。保存后将重启应用使配置生效"
       },
       {
         "type": "text",
         "field": "wizard_rpc_username",
-        "label": "用户名",
+        "label": "用户名（可选，留空保持不变）",
+        "initValue": "",
+        "helpText": "留空表示不修改当前用户名；填写时只能包含字母、数字和下划线，长度 2-20 位",
         "rules": [
           {
-            "required": true,
-            "message": "请输入用户名"
-          },
-          {
-            "min": 2,
-            "max": 20,
-            "message": "用户名长度应在2-20个字符之间"
-          },
-          {
-            "pattern": "^[a-zA-Z0-9_]+$",
-            "message": "只能包含字母、数字和下划线"
+            "pattern": "^$|^[a-zA-Z0-9_]{2,20}$",
+            "message": "留空表示不修改；如需修改，只能包含字母、数字和下划线，长度 2-20 位"
           }
         ]
       },
       {
         "type": "password",
         "field": "wizard_rpc_password",
-        "label": "密码",
+        "label": "密码（可选，留空保持不变）",
         "initValue": "",
+        "helpText": "留空表示不修改当前密码；填写时不能少于 6 位",
         "rules": [
           {
-            "min": 6,
-            "message": "密码长度不能少于6位"
+            "pattern": "^$|^.{6,}$",
+            "message": "留空表示不修改；如需修改，密码长度不能少于6位"
           }
         ]
       },
       {
         "type": "tips",
-        "helpText": "🔑 密码留空表示不修改，将保留当前密码"
+        "helpText": "🔑 <b>留空即不改：</b>用户名和密码都可留空，两者都留空时保存不会改动现有凭证；只填密码时用户名保持不变"
       },
       {
         "type": "text",
@@ -61,7 +59,7 @@
         "type": "text",
         "field": "wizard_webui_port",
         "label": "WebUI/RPC 端口",
-        "initValue": "9090",
+        "initValue": "9091",
         "rules": [
           {
             "required": true,
@@ -75,7 +73,7 @@
       },
       {
         "type": "tips",
-        "helpText": "📍 <b>端口说明：</b>通过 fnOS 统一网关访问 Web 界面时使用固定地址 /app/transmission（Web 服务端口固定为 8080，无需配置）。此处的端口为 Transmission RPC 服务端口，管理界面通过它连接下载服务。修改后保存将重启应用使配置生效"
+        "helpText": "📍 <b>端口说明：</b>通过 fnOS 统一网关访问 Web 界面时使用固定地址 /app/Transmission-SeedArk（面板经网关 unix socket 直连，不占 TCP 端口）。此处的端口为 Transmission RPC 服务端口，管理界面通过它连接下载服务。修改后保存将重启应用使配置生效"
       },
       {
         "type": "text",

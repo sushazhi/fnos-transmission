@@ -1,0 +1,425 @@
+#!/bin/bash
+# cmd/migrate_from_transmission - 从旧包名 transmission 迁移运行时数据
+#
+# 背景：包标识（appname）改为 Transmission-SeedArk 后，fnOS 会为它分配一套全新的目录
+#   /var/apps/Transmission-SeedArk/var -> /vol{n}/@appdata/Transmission-SeedArk
+# 旧应用的种子、任务状态、面板设置都还在 @appdata/transmission 下，新应用默认看不到。
+# 本脚本把旧数据复制过来，让用户装完新包就能继续用原来的任务列表。
+#
+# ⚠️ 退役计划（约定，见 README「从旧包名 transmission 迁移数据 / 退役条件」）
+#   生命周期：服务到应用版本 4.1.5 这条线为止（该线对应的上游仍是 4.1.4）。
+#   上游进入 4.1.6 或更高版本线时，本脚本与 install_init / upgrade_init 里的调用
+#   一起删除。
+#   执行方式：退役时移除本文件、删除两处调用、移除 README 对应章节与本节注释。
+#   守卫：脚本内置 MIGRATE_UNTIL_UPSTREAM 检查，越过截止版本线会直接拒绝运行并
+#         提示删除，避免有人忘了删还继续背着这段逻辑发版。
+#
+# 设计要点：
+#   * 只复制、不删除：旧目录原样保留，新包有问题时可以卸载回去。清理旧数据交给用户自己做。
+#   * 幂等：新目录已有 settings.json 时视为「已迁移或已有数据」，直接跳过，绝不覆盖用户数据。
+#     安装/升级/修复流程可能被重复执行，脚本必须能安全重跑。
+#   * 先复制到临时目录再整体落地：中途失败不会留下半份数据被当成「已完成迁移」。
+#   * 仅在安装（INSTALL）与升级（UPGRADE）场景执行；卸载、配置变更不触发。
+#
+# 用法：migrate_from_transmission [--force]
+#   --force  即使新目录已有数据也重新迁移（会先备份现有新目录，慎用）
+
+set -u
+
+APP_NAME="transmission-daemon"
+OLD_APPNAME="transmission"
+
+# 迁移功能的截止版本：取应用版本前三段（本项目版本号形如 4.1.5-1，-N 是本站修订号）。
+# 截止值取「4.1.4 之后的第一个小版本」= 4.1.5：发版号 4.1.5-N 这一线对应的上游仍是
+# 4.1.4，存量 4.1.4.0 设备正是靠 4.1.5-N 这一线才检测得到更新，所以 4.1.5 必须仍在
+# 服务范围内（用 4.1.4 当截止值会让这次升级自己把迁移关掉）。
+# 约定：4.1.5 是最后一个服务版本；上游进入 4.1.6 或更高版本线时删除本脚本。
+MIGRATE_UNTIL_UPSTREAM="4.1.5"
+
+log() { echo "[迁移] $*"; }
+
+# ---------------------------------------------------------------- 退役守卫
+# 比较「上游版本三段」，忽略 -N 修订号。返回 1 表示已越过截止版本，应退役。
+check_retire() {
+    local ver="${TRIM_APPVER:-}"
+    [ -z "$ver" ] && return 0            # 无版本信息时不拦，避免误伤
+
+    # 去掉 -N 修订号，只保留 x.y.z（允许 x.y.z.w 这类历史写法，取前三段）
+    local upstream
+    upstream="$(echo "$ver" | sed -E 's/-.*$//' | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+    case "$upstream" in
+        [0-9]*.[0-9]*.[0-9]*) ;;
+        *) return 0 ;;                    # 解析不出就不拦
+    esac
+
+    # 逐段数值比较：upstream 是否严格大于 MIGRATE_UNTIL_UPSTREAM
+    local u1 u2 u3 l1 l2 l3
+    u1="${upstream%%.*}";              local rest="${upstream#*.}"
+    u2="${rest%%.*}";                  u3="${rest#*.}"
+    l1="${MIGRATE_UNTIL_UPSTREAM%%.*}"; local lrest="${MIGRATE_UNTIL_UPSTREAM#*.}"
+    l2="${lrest%%.*}";                 l3="${lrest#*.}"
+
+    if [ "$u1" -gt "$l1" ]; then
+        :; 
+    elif [ "$u1" -lt "$l1" ]; then
+        return 0
+    elif [ "$u2" -gt "$l2" ]; then
+        :;
+    elif [ "$u2" -lt "$l2" ]; then
+        return 0
+    elif [ "$u3" -gt "$l3" ]; then
+        :;
+    else
+        return 0                          # 等于或更早：仍在服务范围内
+    fi
+
+    log "当前上游版本 ${upstream}（应用版本 ${ver}）已越过迁移截止版本 ${MIGRATE_UNTIL_UPSTREAM}"
+    log "按约定应退役迁移功能：删除 cmd/migrate_from_transmission，并移除 install_init / upgrade_init 中的调用"
+    return 1
+}
+
+if ! check_retire; then
+    exit 0
+fi
+
+# ---------------------------------------------------------------- 定位目录
+# 新应用的数据目录：优先用系统注入的 TRIM_PKGVAR，缺省再按 /var/apps/<appname>/var 推算
+NEW_DATA_DIR="${TRIM_PKGVAR:-}"
+if [ -z "$NEW_DATA_DIR" ]; then
+    SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)"
+    APP_ROOT="$(dirname "$SCRIPT_PATH")"
+    # /var/apps/<appname>/var 通常是指向 /vol{n}/@appdata/<appname> 的软链；
+    # 不确定是软链还是实体目录，两种都处理。
+    if [ -e "${APP_ROOT}/var" ]; then
+        NEW_DATA_DIR="$(readlink -f "${APP_ROOT}/var" 2>/dev/null || echo "${APP_ROOT}/var")"
+    fi
+fi
+# 仍然拿不到时，按 TRIM_APPDEST 的 /var/apps/<appname> 推算（不硬编码存储卷，
+# 交给下面的「找旧目录」逻辑反推 @appdata 所在卷）
+if [ -z "$NEW_DATA_DIR" ] && [ -n "${TRIM_APPDEST:-}" ]; then
+    if [ -e "${TRIM_APPDEST}/var" ]; then
+        NEW_DATA_DIR="$(readlink -f "${TRIM_APPDEST}/var" 2>/dev/null || echo "${TRIM_APPDEST}/var")"
+    fi
+fi
+if [ -z "$NEW_DATA_DIR" ]; then
+    log "无法确定新应用数据目录（TRIM_PKGVAR 未设置），跳过迁移"
+    exit 0
+fi
+
+# 旧应用数据目录：与新目录同一个卷下的 @appdata/<旧包名>。
+# 不硬编码 /vol1：应用可能装在任意存储空间。
+#
+# NEW_DATA_DIR 可能是 @appdata/X 本身（正常情况），也可能是未解析成功的
+# /var/apps/X/var 之类路径；后者需要再用 @appdata 约定去反推。
+find_old_data_dir() {
+    local new_dir="$1"
+
+    # 情况 A：新目录的父目录就是 @appdata（最高频路径）
+    local parent
+    parent="$(dirname "$new_dir")"
+    if [ "${parent##*/}" = "@appdata" ] && [ -d "${parent}/${OLD_APPNAME}" ]; then
+        echo "${parent}/${OLD_APPNAME}"
+        return 0
+    fi
+
+    # 情况 B：沿新目录逐级向上找 @appdata 目录（兼容 new_dir 形如 .../@appdata/X/xxx）。
+    # 用相对遍历而不是 /vol* 通配，沙箱/容器里也能命中。
+    local dir="$new_dir"
+    local i=0
+    while [ $i -lt 4 ]; do
+        dir="$(dirname "$dir")"
+        [ "$dir" = "/" ] && break
+        if [ "${dir##*/}" = "@appdata" ] && [ -d "${dir}/${OLD_APPNAME}" ]; then
+            echo "${dir}/${OLD_APPNAME}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+
+    # 情况 C：兜底扫描 /vol*/@appdata/<旧包名>，优先与新目录同卷的
+    local vol_prefix=""
+    case "$new_dir" in
+        /vol[0-9]*/*) vol_prefix="$(echo "$new_dir" | sed -n 's#^\(/vol[0-9]*/\).*#\1#p')" ;;
+    esac
+    if [ -n "$vol_prefix" ] && [ -d "${vol_prefix}@appdata/${OLD_APPNAME}" ]; then
+        echo "${vol_prefix}@appdata/${OLD_APPNAME}"
+        return 0
+    fi
+    local d
+    for d in /vol*/@appdata/${OLD_APPNAME}; do
+        if [ -d "$d" ]; then
+            echo "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+NEW_DATA_PARENT="$(dirname "$NEW_DATA_DIR")"
+OLD_DATA_DIR="$(find_old_data_dir "$NEW_DATA_DIR")" || OLD_DATA_DIR="${NEW_DATA_PARENT}/${OLD_APPNAME}"
+
+FORCE=0
+[ "${1:-}" = "--force" ] && FORCE=1
+
+log "新数据目录: $NEW_DATA_DIR"
+log "旧数据目录: $OLD_DATA_DIR"
+
+# ---------------------------------------------------------------- 可观测性
+# 每次运行都在新数据目录落一份运行记录，便于安装后排查「迁移到底跑没跑」。
+# 失败时也尽量写（目录不可写时静默忽略）。
+trace() {
+    local d="$NEW_DATA_DIR"
+    mkdir -p "$d" 2>/dev/null || return 0
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] $2" >> "${d}/.migrate.log" 2>/dev/null || true
+}
+trace START "new=${NEW_DATA_DIR} old=${OLD_DATA_DIR} trims=${TRIM_APPDEST:-} appver=${TRIM_APPVER:-}"
+
+# ---------------------------------------------------------------- 前置判断
+# 1) 旧目录不存在：全新安装，无需迁移
+if [ ! -d "$OLD_DATA_DIR" ]; then
+    log "未发现旧应用数据目录，按全新安装处理，无需迁移"
+    trace SKIP "old-dir-missing"
+    exit 0
+fi
+
+# 2) 两个目录是同一个（极少数情况下 appname 回退过），无需迁移
+OLD_REAL="$(readlink -f "$OLD_DATA_DIR" 2>/dev/null || echo "$OLD_DATA_DIR")"
+NEW_REAL="$(readlink -f "$NEW_DATA_DIR" 2>/dev/null || echo "$NEW_DATA_DIR")"
+if [ "$OLD_REAL" = "$NEW_REAL" ]; then
+    log "新旧数据目录相同，无需迁移"
+    trace SKIP "same-dir"
+    exit 0
+fi
+
+# 3) 旧目录是空的：没有可迁移内容
+if [ -z "$(ls -A "$OLD_DATA_DIR" 2>/dev/null)" ]; then
+    log "旧数据目录为空，无需迁移"
+    trace SKIP "old-dir-empty"
+    exit 0
+fi
+
+# 4) 新目录已迁移过 / 用户已经在用新包，不覆盖
+#
+#    判定依据只有一条硬标准：**新目录里有没有种子**。
+#    为什么不用 settings.json 大小 / manager/ 是否为空：
+#      daemon 一启动就会写回 settings.json（默认模板 700B -> 3000B 左右），
+#      并生成 manager/sa-state.json、stats.json、blocklists 等，
+#      这些"看起来像用户数据"的文件全是默认值。实测按大小/目录判空会误判成
+#      「已有用户配置」从而永久跳过迁移。
+#    torrents/ 和 resume/ 里有没有东西才是真实使用痕迹：
+#      - 全新安装后从未加过任务 -> 两个目录都空 -> 可以安全迁移
+#      - 用户已经在新包里下过东西 -> 有文件 -> 必须跳过，绝不覆盖
+is_shell_config() {
+    local cfg="$1"
+    local t_n r_n
+    t_n=$(ls -A "${NEW_DATA_DIR}/torrents" 2>/dev/null | wc -l | tr -d ' ')
+    r_n=$(ls -A "${NEW_DATA_DIR}/resume" 2>/dev/null | wc -l | tr -d ' ')
+    # 有任何种子或任务状态就不算空壳
+    [ "${t_n:-0}" -gt 0 ] && return 1
+    [ "${r_n:-0}" -gt 0 ] && return 1
+    # 两个目录都空：即便 settings.json 是被 daemon 写回的大文件，也视为空壳
+    return 0
+}
+
+if [ "$FORCE" -ne 1 ] && [ -f "${NEW_DATA_DIR}/settings.json" ]; then
+    if is_shell_config "${NEW_DATA_DIR}/settings.json"; then
+        log "新数据目录只有安装流程生成的默认配置（空壳），继续迁移真实数据"
+        # 空壳不保留：旧配置就位后它会被覆盖
+        SHELL_CONFIG=1
+    else
+        log "新数据目录已有种子数据（torrents/resume 非空），判定已迁移，跳过以免覆盖"
+        trace SKIP "already-migrated"
+        exit 0
+    fi
+fi
+SHELL_CONFIG="${SHELL_CONFIG:-0}"
+
+# ---------------------------------------------------------------- 停旧进程
+# 旧应用若仍在运行，daemon 会持续写 resume/ 与 settings.json，复制出来的可能是撕裂状态。
+# 这里只停旧应用自己的进程，不动新应用。
+stop_old_app() {
+    local old_root="/var/apps/${OLD_APPNAME}"
+    if [ -x "${old_root}/cmd/main" ]; then
+        log "停止旧应用进程..."
+        "${old_root}/cmd/main" stop >/dev/null 2>&1 || true
+    fi
+    # 兜底：按旧数据目录匹配残留的 daemon 进程（只匹配 --config-dir 指向旧目录的）
+    pkill -f "transmission-daemon.*--config-dir ${OLD_DATA_DIR}" 2>/dev/null || true
+    local i=0
+    while [ $i -lt 20 ]; do
+        pgrep -f "transmission-daemon.*--config-dir ${OLD_DATA_DIR}" >/dev/null 2>&1 || return 0
+        sleep 0.5
+        i=$((i + 1))
+    done
+    pkill -9 -f "transmission-daemon.*--config-dir ${OLD_DATA_DIR}" 2>/dev/null || true
+    return 0
+}
+stop_old_app
+
+# ---------------------------------------------------------------- 复制
+# 临时目录必须建在【应用自己有写权限】的位置。
+# 早期版本用 "${NEW_DATA_DIR}.migrating"（即 @appdata/ 根下），但 @appdata 属于
+# root，应用用户（如 uid 980）无写权限，mkdir 直接失败：
+#   mkdir: cannot create directory '...@appdata/Transmission-SeedArk.migrating': Permission denied
+# 结果是迁移在 START 之后静默崩溃，既不写 DONE 也不写 SKIP，用户看到"没迁移"。
+# 现在改为放在新数据目录【内部】，应用对该目录有完全权限。
+STAGE_DIR="${NEW_DATA_DIR}/.migrating"
+log "开始复制旧数据（旧目录保留不变）..."
+rm -rf "$STAGE_DIR" 2>/dev/null || true
+if ! mkdir -p "$STAGE_DIR" 2>/dev/null; then
+    log "错误：无法创建临时目录 $STAGE_DIR（权限不足）"
+    trace FAIL "cannot-create-stage"
+    exit 1
+fi
+
+# 复制旧数据。
+#
+# ⚠️ 不能用 `cp -a ... || 整体失败` 这种判断：
+# 旧包部分文件是 0600（如 manager/sa-state.json、.rpc_secret、lock），属主是
+# 旧包用户（transmission），新包用户（Transmission-SeedArk）读不了。
+# 实测 cp 会对这些文件报 "Permission denied" 并返回非 0，但**种子和 resume
+# 其实已经复制成功**。早期代码把这种情况当成"复制失败"整体放弃，
+# 结果用户永远迁移不过来，而日志只有一句笼统的"复制数据失败"。
+#
+# 正确做法：允许个别文件失败，用关键数据（torrents/resume/settings.json）
+# 的存在性与数量来判定成功与否。读不到的个别文件不影响使用——
+# 它们会在 daemon 首次启动时重新生成。
+cp -a "${OLD_DATA_DIR}/." "$STAGE_DIR"/ 2>/dev/null || true
+# 记录有多少项因权限被跳过，便于排查（不阻断流程）
+PERM_SKIPPED=$(cp -a "${OLD_DATA_DIR}/." "$STAGE_DIR"/ 2>&1 | grep -c "Permission denied" || true)
+[ "${PERM_SKIPPED:-0}" -gt 0 ] && log "提示：${PERM_SKIPPED} 个文件因权限跳过（属旧包私有文件，daemon 会重新生成）"
+
+# 复制完整性自检：只以【关键数据】为准，不以「有没有 settings.json」为准。
+#
+# settings.json 可能是旧包的 0600 私有文件（读不到），此时无法复制。
+# 这不是致命问题：install_callback 会用沿用逻辑或默认模板生成一份。
+# 真正不能丢的是种子与任务状态。
+for sub in torrents resume; do
+    if [ -d "${OLD_DATA_DIR}/${sub}" ]; then
+        old_n=$(ls -A "${OLD_DATA_DIR}/${sub}" 2>/dev/null | wc -l)
+        new_n=$(ls -A "${STAGE_DIR}/${sub}" 2>/dev/null | wc -l)
+        if [ "$new_n" -lt "$old_n" ]; then
+            log "错误：${sub} 复制不完整（旧 ${old_n} 项，新 ${new_n} 项），已放弃本次迁移"
+            trace FAIL "${sub}-incomplete"
+            rm -rf "$STAGE_DIR" 2>/dev/null || true
+            exit 1
+        fi
+        log "已复制 ${sub}: ${new_n} 项"
+    fi
+done
+
+# 至少要复制到「有实际内容」才算成功：种子或 resume 之一非空。
+# 注意：用 stage 里实际复制到的东西判断，不要假设两个目录都存在——
+# 旧包可能只有 torrents 没有 resume，那种情况也算迁移成功。
+stage_has_data=0
+[ -n "$(ls -A "${STAGE_DIR}/torrents" 2>/dev/null)" ] && stage_has_data=1
+[ -n "$(ls -A "${STAGE_DIR}/resume" 2>/dev/null)" ] && stage_has_data=1
+[ -n "$(ls -A "${STAGE_DIR}/settings.json" 2>/dev/null)" ] && stage_has_data=1
+
+if [ "$stage_has_data" -eq 0 ]; then
+    # 旧包本身也是空的：那没什么可迁移，正常退出
+    old_has_data=0
+    [ -n "$(ls -A "${OLD_DATA_DIR}/torrents" 2>/dev/null)" ] && old_has_data=1
+    [ -n "$(ls -A "${OLD_DATA_DIR}/resume" 2>/dev/null)" ] && old_has_data=1
+    if [ "$old_has_data" -eq 0 ]; then
+        log "旧包的种子与 resume 均为空，无需迁移"
+        trace SKIP "old-empty"
+        rm -rf "$STAGE_DIR" 2>/dev/null || true
+        exit 0
+    fi
+    log "错误：种子与 resume 都未能复制（权限不足？）"
+    trace FAIL "no-data-copied"
+    rm -rf "$STAGE_DIR" 2>/dev/null || true
+    exit 1
+fi
+
+# settings.json 缺失时明确提示（不阻断）
+if [ -f "${OLD_DATA_DIR}/settings.json" ] && [ ! -f "${STAGE_DIR}/settings.json" ]; then
+    log "提示：旧 settings.json 无法读取（权限），将由安装流程生成默认配置"
+fi
+
+# ---------------------------------------------------------------- 配置校正
+# 旧配置里带着旧包的端口（如 9092）和旧包的 pidfile 路径，直接搬过来会让
+# 本包 daemon 去抢旧包的端口、或写不进旧包的临时目录。
+# 这里就地修正为【本包自己的值】，与 install_callback 的 FORCE_* 逻辑保持一致。
+# 注意：只改「必须属于本包」的项（端口、pidfile、incomplete-dir），
+# 用户的下载目录、限速、RPC 密码等偏好一律保留。
+if [ -f "${STAGE_DIR}/settings.json" ]; then
+    MY_APPNAME="${TRIM_APPNAME:-Transmission-SeedArk}"
+    MY_PORT="${WEBUI_PORT_OVERRIDE:-9091}"
+    MY_PEER_PORT="${PEER_PORT_OVERRIDE:-51414}"
+    MY_PIDFILE="${TRIM_PKGTMP:-/vol1/@apptemp/${MY_APPNAME}}/${APP_NAME}.pid"
+    MY_INCOMPLETE="${NEW_DATA_DIR}/incomplete"
+    if python3 - "$STAGE_DIR/settings.json" "$MY_PORT" "$MY_PEER_PORT" "$MY_PIDFILE" "$MY_INCOMPLETE" << 'PYEOF' 2>/dev/null
+import json, sys
+path, port, peer, pidfile, incomplete = sys.argv[1:6]
+try:
+    cfg = json.load(open(path, encoding='utf-8'))
+except Exception:
+    sys.exit(1)
+# 端口必须是本包的独立值，避免与旧包/其他程序冲突
+cfg["rpc-port"] = int(port)
+if cfg.get("peer-port") in (None, 51413):
+    cfg["peer-port"] = int(peer)
+# pidfile 必须在本包自己的临时目录，否则 daemon 无权写入、启动即失败
+cfg["pidfile"] = pidfile
+if cfg.get("incomplete-dir"):
+    cfg["incomplete-dir"] = incomplete
+json.dump(cfg, open(path, 'w', encoding='utf-8'), indent=4, ensure_ascii=False)
+PYEOF
+    then
+        log "已校正配置：rpc-port=${MY_PORT} peer-port=${MY_PEER_PORT} pidfile=${MY_PIDFILE}"
+    else
+        log "提示：配置校正未完成，将由 install_callback 兜底修正"
+    fi
+fi
+
+# ---------------------------------------------------------------- 落位
+# STAGE_DIR 现在位于 NEW_DATA_DIR 内部，不能整体 cp 到父目录（会递归复制自身）。
+# 改为逐项移入：先把 stage 里的每个条目 move 到新目录，再删掉空的 stage。
+#
+# 失败必须能被发现：给每个 mv 都加 `|| true` 时，外层只可能因 cd 失败而报错，
+# 于是「只搬了一半」也会 trace DONE、exit 0，安装流程以为迁移成功（用户拿到半份任务列表）。
+#
+# ⚠️ 循环**必须**和 cd 待在同一个子 shell 里。曾经拆成「if ( cd … ) 再在外层 for」，
+#   子 shell 里的 cd 不外溢，外层 for 就在调用者的当前目录展开 *，把调用者目录里的
+#   文件逐个 mv 进 NEW_DATA_DIR —— 从仓库根目录跑测试时整个仓库被搬空。
+#   下面的 [ -d "$STAGE_DIR" ] 与 NEW_DATA_DIR != STAGE_DIR 断言是第二道防线。
+mkdir -p "$NEW_DATA_DIR" 2>/dev/null || true
+PLACE_FAILED=""
+if [ -z "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ] || [ "$STAGE_DIR" = "$NEW_DATA_DIR" ]; then
+    PLACE_FAILED="(暂存目录异常: ${STAGE_DIR:-<空>})"
+elif ! ( cd "$STAGE_DIR" 2>/dev/null || exit 1
+         for item in * .[!.]* ..?*; do
+             [ -e "$item" ] || continue
+             rm -rf "${NEW_DATA_DIR}/${item}" 2>/dev/null || true
+             mv "$item" "${NEW_DATA_DIR}/" 2>/dev/null || exit 1
+         done ); then
+    PLACE_FAILED="(移动失败)"
+fi
+if [ -n "$PLACE_FAILED" ]; then
+    log "错误：写入新数据目录失败（$PLACE_FAILED），旧数据未做任何改动"
+    rm -rf "$STAGE_DIR" 2>/dev/null || true
+    trace FAIL "cannot-place"
+    exit 1
+fi
+rm -rf "$STAGE_DIR" 2>/dev/null || true
+
+# ---------------------------------------------------------------- 收尾
+# 所有权归应用运行用户，否则 daemon 无法写 resume/settings.json
+if [ -n "${TRIM_UID:-}" ] && [ -n "${TRIM_GID:-}" ]; then
+    chown -R "${TRIM_UID}:${TRIM_GID}" "$NEW_DATA_DIR" 2>/dev/null || true
+else
+    chown -R package:package "$NEW_DATA_DIR" 2>/dev/null || true
+fi
+
+# 迁移标记：供 upgrade/install 回调与用户排查时辨认来源
+{
+    echo "MIGRATED_FROM=$OLD_DATA_DIR"
+    echo "MIGRATED_AT=$(date '+%Y-%m-%d %H:%M:%S')"
+    echo "OLD_DATA_KEPT=1"
+} > "${NEW_DATA_DIR}/.migrated_from_transmission" 2>/dev/null || true
+
+trace DONE "migrated from ${OLD_DATA_DIR}"; log "迁移完成：已从 $OLD_DATA_DIR 复制到 $NEW_DATA_DIR"
+log "旧数据仍保留在原地（不会自动删除），确认新包正常后可自行清理"
+exit 0

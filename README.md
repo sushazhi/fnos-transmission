@@ -55,7 +55,7 @@ cd fnos-transmission
 python build.py
 
 # 指定应用版本（x.y.z-N：前三段是版本线，N 是修订号）
-python build.py --app-version 4.1.5-2
+python build.py --app-version 4.1.4-2
 
 # 指定架构构建（amd64）
 python build.py --arch amd64
@@ -102,7 +102,7 @@ python build.py --list-versions
 **构建特性**：
 - **跨平台**：一份脚本在 Windows / Linux / macOS 通用，自动检测平台并选择对应的官方 `fnpack` 构建工具
   - 版本：统一 **fnpack 1.3.4**（支持签名打包；1.3.3 的 Windows 版本打包收尾会 `sync` 只读句柄而必失败，1.3.4 已修复，Windows/Linux/macOS 均已实测可出包）
-  - 版本号：`x.y.z-N`（前三段是版本线，N 是同一版本线下的修订号），上游 Transmission 版本单独记在 `manifest` 的 `upstream_version` 字段。`-N` 是 fnpack 1.3.x 原生接受的形态，**可以正常签名**；四段写法（`4.1.4.1`）会被 fnpack 拒绝，只能打包后改写（未签名）
+  - 版本号：`x.y.z-N`（前三段是发版号，通常比上游版本高一个小版本；N 是同一版本线下的修订号），上游 Transmission 版本记在 `manifest` 的 `upstream_version` 字段（`tools/check_upstream.py` 会自动写入；手动发版时要自己补，否则 `build.py` 会退回取应用版本前三段，去拉不存在的 daemon 版本）。`-N` 是 fnpack 1.3.x 原生接受的形态，**可以正常签名**；四段写法（`4.1.4.1`）会被 fnpack 拒绝，只能打包后改写（未签名）
   - 签名：1.3.x 起 `build` 默认用已导入的开发者证书签名；本机没导入证书时 `build.py` 自动退回 `--nosign` 产出**未签名包**（仅本地调试，上架应用中心必须签名）
   - 回退旧工具：`FNPACK_VERSION=1.2.3`（签名开关会自动适配：1.2.3 不认 `--nosign`）
 - **WebUI 内嵌**：多种来源，按优先级 `--seedark-src` > `--webui-binary` > 本地 `../SeedArk` 自动检测 > release 下载
@@ -112,7 +112,7 @@ python build.py --list-versions
 - **daemon 下载**：自动从 GitHub Releases 获取 musl 静态 `transmission-daemon`（候选资产 `transmission-daemon-musl-<版本>-<架构>` → `transmission-daemon-musl-<架构>` 多级回退），产物缓存在 `.local-build/` 供重复构建复用
 - **GitHub 下载：先直连，超时才加速**：所有 GitHub 资产走 [`tools/gh_mirror.py`](tools/gh_mirror.py)，**优先直连**（不经第三方中转，境外/无墙链路通常最快）；直连 4s 内探测不通、返回错误页或明显龟速时，才按加速源顺序（`gh-proxy.com` → `v4.gh-proxy.org` → `ghfast.top` → `ghproxy.imciel.com`）接手；分片下载中直连卡住则那一片改派加速源并把直连整体降级。采用 **2MB 分片 + 8 路并发** 下载（单连接被节点限流在 0.3~0.5 MB/s，并发后才拿得到真实带宽）。下完统一校验大小 / 魔数 / SHA-256（GitHub 元数据里的 digest），错误页不会被当成成功
 - **加速源地址表分两处、各管一段**：**构建期下载**（daemon / SeedArk / fpk 资产）用 [`tools/gh_mirror.py`](tools/gh_mirror.py) 的 `MIRRORS`；**应用内一键更新**由面板自己维护（SeedArk `update.go` 的 `UpdateMirrors` 内置常量，按运行时健康度动态排序）。因此本仓库不再往 fpk 里打包「加速源清单」文件；改地址时两处都要改
-- 构建产物输出到项目根目录：`transmission-<版本>-<架构>.fpk`
+- 构建产物输出到项目根目录：`<appname>-<版本>-<架构>.fpk`（当前为 `Transmission-SeedArk-...`）
 
 ### 版本号规则（fnOS 比较行为实测）
 
@@ -127,9 +127,114 @@ python build.py --list-versions
 | `transmission 4.1.4.1.9` | `4.1.5` / `4.1.5-1` | ✅ true |
 | `transmission 4.1.4.1.9` | `4.1.4.1.10` | ✅ true（五段按数值比较） |
 
-所以发版策略是：**从 `4.1.5-1` 起步**（前三段越过历史 `4.1.4.1.x`），之后每次发版只递增 N：`4.1.5-2`、`4.1.5-3`…；上游跳到更大的版本线时用 `4.2.0-1` 这种形态。上游版本始终写在 `manifest` 的 `upstream_version`，`build.py` 和 CI 用它拉对应版本的 daemon。
+发版策略（`tools/check_upstream.py` 自动执行）：**应用版本必须严格大于已发布版本**（fnOS 先比前三段，相同再比 `-N`），规则就两条：
+
+- 上游版本线高于当前前三段 → 用上游版本 + `-1`（上游 `4.1.5` → `4.1.5-1`，上游 `4.2.0` → `4.2.0-1`）
+- 其余情况（上游没变，或这条线已经发过）→ 前三段不动，修订号 +1（`4.1.4-1` → `4.1.4-2`）
+
+历史五段版本 `4.1.4.1.9` 只有前三段更高的号才越得过去，所以 `4.1.4-x` 更新不到它——这批设备要等上游出新版本后走 `4.1.5-1`（见上一节末尾）。
+
+**应用版本 ≠ 上游版本**：上游版本由脚本写进 `manifest` 的 `upstream_version`，`build.py` 和 CI 靠它拉对应版本的 daemon；手动发版时这个字段要自己补，否则 `build.py` 会退回取应用版本前三段，去拉不存在的 daemon 版本。
 
 历史四/五段版本（`4.1.4.1`、`4.1.4.1.9`）只存在于旧包；四段写法 fnpack 1.3.x 不再接受，需要时只能「三段打包 + 打包后回写」（`build.py` 支持，但产物必须 `--nosign`）。
+
+**同线混比判为「同版本」，不做归一**：已装 `4.1.4.0`、候选 `4.1.4-1` 时，四段写法的第 4 段是 `0`，与三段写法缺省的第 4 段相等，结论就是「无更新」——fnOS 这么判，SeedArk 的应用内更新检测也这么判。
+
+曾经有一段兼容代码把四段 `4.1.4.0` 视作 `4.1.4-0`，让 `4.1.4-1` 被判为可更新。这段代码**已删除**，因为它的目的达不到：
+
+- 它跑在设备自己的二进制里。停在 `4.1.4.0` 的设备用的是旧构建，里面没有这段逻辑，也就永远收不到「可更新」的提示——要装上它必须先更新，而要更新又得先装上它。
+- 应用中心侧的升级判定完全在 fnOS 侧，不由本仓库控制。
+
+存量设备真正能检测到、也确实升得上去的只有**前三段更高的版本线**：上游一发新版本（例如 `4.1.5`），发版号就跳到 `4.1.5-x`，`4.1.5 > 4.1.4.1.9 > 4.1.4.0`，纯点分比较就成立，任何解析器都不会判错。所以「上游出新版本就发下一条版本线」本身就是这条问题的答案，不需要额外的归一化。
+
+### 历史兼容代码（`appname` 拆分遗留）
+
+`appname` 从 `transmission` 改为 `Transmission-SeedArk` 时，fnOS 视为**两个独立应用**：新包拿到全新目录、新网关 socket。为了不让存量用户丢数据、丢配置、起不来，代码里保留了两处**临时兼容逻辑**（需按期退役），另有一处**永久性端口隔离**。
+
+| # | 项 | 解决的问题 | 位置 | 性质 |
+|---|---|---|---|---|
+| 1 | 旧数据迁移 | 种子/任务在新目录里看不到 | [`cmd/migrate_from_transmission`](cmd/migrate_from_transmission) | 临时，`MIGRATE_UNTIL_UPSTREAM` |
+| 2 | 旧配置沿用 | 安装生成的默认配置覆盖了用户真实配置，面板连不上 | [`cmd/install_callback`](cmd/install_callback) `find_old_settings()` | 临时，`LEGACY_CONFIG_UNTIL_UPSTREAM` |
+| 3 | 独立端口 | 两个包抢 `9090`/`51413`，新包起不来（Bad Gateway） | [`cmd/main`](cmd/main) 端口常量 + `check_port_available()` | **永久**，无需退役 |
+
+**第 1、2 项是同一批存量设备的两个配套动作，共用同一个截止版本 `4.1.5`，必须同步退役**（详见「[退役条件](#退役条件两处同步)」）。第 3 项是端口设计，属于永久方案，不参与退役。
+
+> 这里曾经还有第 4 项「版本归一化」（把 `4.1.4.0` 视作 `4.1.4-0`，让 `4.1.4-1` 被判为可更新）。它已删除：这段代码只对携带它的新构建生效，停在 `4.1.4.0` 的存量设备跑的是旧二进制，拿不到它；存量设备实际能升级的是前三段更高的版本线（例如上游 `4.1.5` 对应的 `4.1.5-x`）。详见「[版本号规则](#版本号规则fnos-比较行为实测)」末尾。
+
+#### 1. 旧数据迁移
+
+旧应用的种子、任务状态、面板设置都在 `@appdata/transmission`，新应用读 `@appdata/Transmission-SeedArk`，装完会看到"任务全空"。迁移脚本把旧目录复制过来，由 [`cmd/install_init`](cmd/install_init) 在安装流程最早期调用。
+
+- **只复制、不删除**：旧目录原样保留，可回退卸载。清理由用户自行决定
+- **幂等**：新目录已有种子（`torrents`/`resume` 非空）就跳过，绝不覆盖
+- **先写临时目录再落位**：中途失败不会留下半份数据被误判为"已迁移"
+- **校验后再落位**：`settings.json` 必须复制成功，`torrents`/`resume` 条目数少于源就整体放弃
+- **安装与升级都接入**：`install_init` 是主路径；`upgrade_init` 补一次
+
+迁移后写 `.migrated_from_transmission` 标记。测试：`bash .local-build/test_migrate.sh`
+
+> ⚠️ 空壳判定只看 `torrents`/`resume` 是否有文件，**不要**用 `settings.json` 大小或 `manager/` 是否为空——daemon 一启动就会写回 3000+ 字节的默认配置并生成 `manager/sa-state.json`、`stats.json`，按那些判断会把空壳误判成"已有用户数据"从而永久跳过迁移。
+
+#### 2. 旧配置沿用
+
+**真机故障**：新包装好后面板显示「已断开」，但种子文件都在、daemon 进程也正常。
+
+**根因**：新目录的 `settings.json` 是安装模板（3038 字节），不是旧包用户真实配置（3013 字节）。字段差异导致 daemon 与 SeedArk 的连接参数对不上。
+
+**修复**：`install_callback` 在生成默认配置**之前**先找旧包配置，找到就直接复制；沿用旧配置时 `download-dir` 保持旧值，不被向导默认路径覆盖。
+
+测试：`bash .local-build/test_keep_old_settings.sh`
+
+> 💡 排查提示：面板「已断开」时，**先对比新旧 `settings.json` 的字节数**，比查凭据快。这次就误判过凭据。
+
+#### 3. 独立端口 + 占用自检
+
+`appname` 拆分后 fnOS 视为两个独立应用，**允许同时运行**。早期两个包的默认端口相同（`rpc-port 9090` / `peer-port 51413`），旧包占住端口 → 新包 daemon 绑不上 → 静默退出 → 网关 **Bad Gateway**，而安装流程看起来一切正常，极难排查。
+
+**曾尝试「新包启动时停掉旧包」，此路不通**：
+
+> `config/privilege` 是 `run-as=package`，新包以自己的用户（如 uid 980）运行，旧包进程属于另一个用户（uid 990）。跨用户 `kill` 在系统层面被拒绝，`pkill` 静默失败——代码看起来执行了，实际什么都没做。官方文档明确 package 用户是隔离的；改 root 能解决但会放大安全风险，不可取。
+
+**最终方案**：新包使用**独立端口**，从根上不冲突。
+
+| 项 | 旧包 transmission | 新包 Transmission-SeedArk |
+|---|---|---|
+| `rpc-port` | 9090 | **9091** |
+| `peer-port` | 51413 | **51414** |
+
+同时 `start()` 开头加 `check_port_available()` 自检：端口被占时把明确原因写进 `TRIM_TEMP_LOGFILE` 并返回非 0，而不是让 daemon 静默失败。
+
+测试：`bash .local-build/test_ports.sh`
+
+> ⚠️ 换端口的影响：如果用户有外部工具（如 PT 客户端、qBittorrent 联动）连 `9090`，那连的仍是**旧包**。升级到新包后需要把这些工具的端口改成 `9091`。应用内面板不受影响（它读配置里的端口）。
+
+#### 退役条件（两处同步）
+
+以下两处代码**都只为服务「已发布过的 4.1.4.0 / 旧包名 transmission」这批存量设备而存在，共用同一个截止版本，必须同步下线**：
+
+| 项 | 位置 | 常量 | 越线后行为 |
+|---|---|---|---|
+| 旧数据迁移 | `cmd/migrate_from_transmission` | `MIGRATE_UNTIL_UPSTREAM = "4.1.5"` | 拒绝执行并打印退役提示 |
+| 旧配置沿用 | `cmd/install_callback` 的 `find_old_settings()` | `LEGACY_CONFIG_UNTIL_UPSTREAM = "4.1.5"` | 返回非 0，不再沿用旧配置 |
+
+两处的判断依据一致：**应用版本前三段 > `4.1.5` 即视为越线**，也就是**上游进入 `4.1.4` 之后第 2 个小版本（`4.1.6`）或更高版本线（`4.2.0` 起）时，两处一起删除**。
+
+**同一截止版本：`4.1.5`（`4.1.4` 之后的第一个小版本）。**
+
+> 为什么不把截止值直接写成 `4.1.4`：上游发布 `4.1.5` 后我们发 `4.1.5-x`（该版本线的第一个号），存量 `4.1.4.0` 设备正是靠这次升级才第一次收到提示，而它的 `TRIM_APPVER` 前三段就是 `4.1.5`——截止值若取 `4.1.4`，这次升级自己就会触发退役，正好把这批设备应该拿到的数据迁移和旧配置关掉，重演「任务全空 + 面板已断开」。抬到 `4.1.5` 后，`4.1.5` 这一整条线都还在服务范围内，`4.1.6` 起才下线。
+
+删除清单（本仓库）：
+
+1. 删除 `cmd/migrate_from_transmission`，同时移除 `install_init` / `upgrade_init` 中的调用
+2. 删除 `cmd/install_callback` 里的 `LEGACY_CONFIG_UNTIL_UPSTREAM` / `legacy_config_active` / `find_old_settings` 及调用段
+3. 删除 `.local-build/test_migrate.sh`、`test_keep_old_settings.sh` 里的「退役守卫」场景
+4. **整节删除「历史兼容代码」中第 1/2 项的说明与本节**（第 3 项「独立端口」是永久方案，保留）
+
+> 为什么这两处要一起退役：它们都把旧包名 `transmission` 硬编码在里面，服务的是同一批存量设备。任何一个提前退役，存量用户就会踩坑（数据没迁过来 / 配置丢了）；任何一个延后退役，就会变成没人敢删的孤立逻辑——新装用户根本没有旧包，代码却仍在每次安装时执行一遍路径探测。
+>
+> **第 3 项「独立端口」不在退役清单里**：它不是兼容代码，而是 `appname` 拆分后的正式端口方案（新包 9091/51414，旧包 9090/51413），两个应用可以长期共存。
+>
+> 版本归一化原先是同一份清单里的第 4 项，已随兼容逻辑一起删除，见「[版本号规则](#版本号规则fnos-比较行为实测)」末尾。
 
 ### 签名打包（上架应用中心必须）
 
@@ -152,10 +257,20 @@ $FNPACK cert status            # 看 Subject / 有效期 / SHA256 指纹，确�
 **发版打包（一条命令出可审核的包）**：
 
 ```bash
-python build.py --arch amd64 -v 4.1.5-2     # 已导入证书 → 自动签名
-python build.py --arch arm64 -v 4.1.5-2
-# 产物：transmission-4.1.5-2-amd64.fpk / transmission-4.1.5-2-arm64.fpk
+python build.py --arch amd64 -v 4.1.4-2     # 已导入证书 → 自动签名
+python build.py --arch arm64 -v 4.1.4-2
+# 产物：Transmission-SeedArk-4.1.4-2-amd64.fpk / Transmission-SeedArk-4.1.4-2-arm64.fpk
+#       文件名前缀取自 manifest 的 appname（= 应用唯一标识，必须与上传文件名一致）
 ```
+
+> ⚠️ **`appname` 是包唯一标识，产物文件名必须与它一致**。应用中心上传时报「安装文件不属于当前应用，请上传包名一致的文件」，就是包内 `appname` 与文件名/应用中心登记的应用标识对不上。
+>
+> - 本仓库当前：`appname = Transmission-SeedArk`（包标识，决定产物文件名与安装目录），`display_name = Transmission`（应用中心/桌面显示的**名字**）。
+> - `appname` 决定安装目录 `/var/apps/{appname}`、`etc`/`var`/`home` 数据目录和网关路径，**改它等于换一个应用**，应用中心不会把它当成旧应用的新版本，数据也不会自动继承（迁移方案见下一节）。
+> - `display_name` 只影响显示名，可随时改，不影响包标识，也不需要改任何路径。
+> - 改 `appname` 时连带项必须一起改：`desktop_applaunchname`（`{appname}.Application`）、`app/ui/config` 的入口 ID 与 `gatewaySocket`/`gatewayPrefix`、`cmd/main` 的 `GATEWAY_SOCK`/`GATEWAY_PREFIX`。
+> - `config/resource` 里的共享目录名（`transmission`）是已有用户的下载目录，**不要跟着 `appname` 改**，否则老用户会丢失下载位置。
+> - `appname` 拆分带来的历史兼容代码与端口方案（数据迁移、配置沿用、独立端口）见上文「[历史兼容代码](#历史兼容代码appname-拆分遗留)」。
 
 构建会打印证书有效期（剩 30 天以内变黄提醒、已过期变红）：
 
@@ -167,7 +282,7 @@ python build.py --arch arm64 -v 4.1.5-2
 **上传前自检签名**（应用中心「包解析失败且原因指向签名」时先跑这个）：
 
 ```bash
-python .local-build/verify_fpk_sig.py transmission-4.1.5-2-amd64.fpk
+python .local-build/verify_fpk_sig.py Transmission-SeedArk-4.1.4-2-amd64.fpk
 # 应看到：checksum match: True，且 META-INF/ 下有 checksums.json / developer.crt / signature.json
 # 再核对 signature.json 的 certificate_sha256 与 `fnpack cert status` 的 SHA256 指纹一致
 ```
@@ -208,12 +323,12 @@ openssl req -new -key developer.key -out developer-renew.csr \
 python build.py --arch arm64
 
 # 2) 安装到设备（应用中心 → 手动安装，或用 fnos-cli 预检后安装）
-fnos-cli app install-fpk ./transmission-4.1.4-1-arm64.fpk \
+fnos-cli app install-fpk ./Transmission-SeedArk-4.1.4-2-arm64.fpk \
   --volume-id 1 --dry-run --yes \
   --custom-parameters '[{"key":"wizard_save_path","value":"/vol1/@appshare/transmission/downloads/"}]'
 
-# 3) 打开桌面入口确认（网关路径 /app/transmission；未登录时返回 invalid token 属正常）
-curl -i http://<NAS_IP>:5666/app/transmission/
+# 3) 打开桌面入口确认（网关路径 /app/Transmission-SeedArk；未登录时返回 invalid token 属正常）
+curl -i http://<NAS_IP>:5666/app/Transmission-SeedArk/
 ```
 
 - `--dry-run` 会真的把包上传并解析，输出里的 `packageVerification.status = verified` 才是签名/结构通过；`canUpgrade`、约束检查也一并在里面
@@ -256,7 +371,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 | **有新版本** | 改 `manifest`（`version` = `x.y.z-N`、`upstream_version` = 上游版本，`changelog` **只保留最新版本这一条**）与 README 版本标注 → 提交 `main` → 打 tag `v<版本>` → 派发 `build-and-release.yml` 构建并发布 |
 | **无新版本** | 不改任何文件、不提交、不打 tag、不构建，直接跳过 |
 
-版本号规则：`x.y.z-N`，前三段是版本线、N 是修订号（fnOS 先比前三段、相同再比 N）。上游出 `4.1.5` 时：若该版本线大于当前前三段就用 `4.1.6-1`（或 `4.2.0-1` 等），否则修订号 +1（如 `4.1.5-2`）；上游没变但要重打（手动勾选 `force`）时同样修订号 +1。
+版本号规则：`x.y.z-N`，前三段是版本线、N 是修订号（fnOS 先比前三段、相同再比 N）。上游版本线变高时用该线第一个号（上游 `4.1.5` → `4.1.5-1`）；上游没变、或这条线已经发过时修订号 +1（`4.1.4-2` → `4.1.4-3`，手动勾选 `force` 同理）。
 
 - **为什么「月末」用 `28-31` + 运行时判定**：GitHub Actions 的 cron 来自 POSIX cron 实现，`L`（月末）这类扩展没有被官方文档列为受支持字段，最坏情况是静默不触发。因此用确定受支持的 `28-31` 窗口，再在 job 里判一次「明天是不是 1 号」——等价于「今天是本月最后一天」，28/29/30/31 四种月份长度全覆盖。
 - **为什么是独立 workflow**：GitHub 规定「用内置 `GITHUB_TOKEN` 推送 tag 不会触发其它 workflow」（防递归）。所以「定时检查 → push tag → 由 tag 触发构建」走不通，必须显式 `gh workflow run` 派发；只有 `workflow_dispatch` / `repository_dispatch` 被排除在该规则之外。
@@ -273,7 +388,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 | 文件 | 说明 |
 |------|------|
-| `transmission-<版本>-<架构>.fpk` | fnOS 安装包（如 `transmission-4.1.5-arm64.fpk`） |
+| `Transmission-SeedArk-<版本>-<架构>.fpk` | fnOS 安装包（如 `Transmission-SeedArk-4.1.4-2-arm64.fpk`）；前缀取自 `manifest` 的 `appname` |
 | `.local-build/` | 构建缓存目录（daemon / fnpack，可删除） |
 
 ---
@@ -282,9 +397,9 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 | 项目 | 默认值 |
 |------|--------|
-| 访问地址 | fnOS 桌面图标（统一网关 `/app/transmission`） |
-| WebUI 服务 | SeedArk 直连 fnOS 统一网关（`transmission.sock`） |
-| RPC 端口 | 9090 (可在应用设置中修改) |
+| 访问地址 | fnOS 桌面图标（统一网关 `/app/Transmission-SeedArk`） |
+| WebUI 服务 | SeedArk 直连 fnOS 统一网关（`Transmission-SeedArk.sock`） |
+| RPC 端口 | 9091 (可在应用设置中修改) |
 | 架构 | ARM64 (aarch64) / amd64 (x86_64) |
 
 > 📌 **端口修改**：安装或应用设置中可自定义 RPC 端口
@@ -297,14 +412,31 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 ## 🔧 端口配置
 
-本应用采用 fnOS **统一网关**访问（桌面图标或固定网关地址 `/app/transmission`），默认情况下无需修改端口。Web 界面由 `seedark`（SeedArk 管理面板）提供（直接监听 fnOS 统一网关 Unix socket，不对外暴露 TCP 端口），界面通过 RPC 连接本机 `transmission-daemon`。
+本应用采用 fnOS **统一网关**访问（桌面图标或固定网关地址 `/app/Transmission-SeedArk`），默认情况下无需修改端口。Web 界面由 `seedark`（SeedArk 管理面板）提供（直接监听 fnOS 统一网关 Unix socket，不对外暴露 TCP 端口），界面通过 RPC 连接本机 `transmission-daemon`。
 
 | 服务 | 地址 | 说明 |
 |------|------|------|
-| Web 界面 | `/app/transmission`（网关） | SeedArk（Go + React 单二进制，直连网关 socket） |
-| Transmission RPC | 127.0.0.1:9090 | 可在**应用设置**中修改，管理界面自动跟随 |
+| Web 界面 | `/app/Transmission-SeedArk`（网关） | SeedArk（Go + React 单二进制，直连网关 socket） |
+| Transmission RPC | 127.0.0.1:9091 | 可在**应用设置**中修改，管理界面自动跟随 |
 
 > 📌 **说明**：通过统一网关访问始终使用固定地址；应用设置中的端口对应 Transmission RPC 服务端口。
+
+---
+
+### 应用设置字段：留空即不改
+
+设置页（系统设置 - 应用 - Transmission - 设置）里的 WebUI 用户名、密码都是**可选**字段，留空表示保留现有值（与 qbittorrent 设置页一致）：
+
+| 留空情况 | 结果 |
+|----------|------|
+| 用户名、密码都留空 | 两项都不改动，`settings.json` 里的 `rpc-username` / `rpc-password` 原样保留 |
+| 只填密码 | 用户名不变，只更新密码 |
+| 只填用户名 | 密码不变，只更新用户名 |
+
+- [`cmd/config_init`](cmd/config_init) 不再回填用户名（当前账号只写进日志），避免把当前账号当成必填值原样写回；**端口会回填当前值**，防止「只改密码」这类操作顺手把自定义端口重置成向导默认值
+- 非空值仍有约束：用户名 2-20 位、仅字母数字下划线；密码不少于 6 位。[`cmd/config_callback`](cmd/config_callback) 会在**停止服务之前**校验，不合法直接报错退出，不会留下一台被停掉却没人重新拉起的应用
+- 密码改动后回调会调用 [`cmd/main`](cmd/main) 的 `write_secret` 刷新 `.rpc_secret`，网关免密注入不受影响
+
 
 ---
 
@@ -400,6 +532,14 @@ WebUI 检测到新版本后可以直接在界面里下载 fpk 更新包，再按
 ---
 
 ## 📝 更新日志
+
+### v4.1.4-2
+- 🔧 应用包名改为 `Transmission-SeedArk`（与商店登记包名一致），网关访问路径改为 `/app/Transmission-SeedArk`
+- 🔧 安装包按目标架构分别声明 platform（amd64 包为 x86、arm64 包为 arm），修复声明为 `all` 导致上架审核不通过的问题
+- ✨ 安装时自动继承旧版 transmission 的下载任务与设置（旧数据原样保留，不删除）
+- 🔧 安装包使用 fnOS 开发者证书签名（fnpack 1.3.4），应用中心安装与上架审核会校验签名来源
+- 🧹 移除「四段 `4.1.4.0` 视作 `4.1.4-0`」的版本归一化：它只在携带这行代码的新构建里生效，停在 `4.1.4.0` 的存量设备拿不到；这批设备会在上游出新版本、发 `4.1.5-1` 时收到更新提示
+- 🧹 旧数据迁移 / 旧配置沿用的退役截止版本改为 `4.1.5`：`4.1.5` 一整条线仍在服务范围，`4.1.6` 起下线（详见「[退役条件](#退役条件两处同步)」）
 
 ### v4.1.3.3
 - ✨ 新增 MCP 独立直连端口（默认 9094），AI 客户端可绕过统一网关直连 `/mcp`

@@ -25,8 +25,23 @@ RPC_PASSWORD="${wizard_rpc_password:-}"
 # 获取下载目录配置（从向导或环境变量）
 SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
 
+# 从旧包名 transmission 迁移过来的数据：沿用旧配置里的下载目录，
+# 不要用安装向导的默认值把它冲掉（用户原来的下载目录可能不是默认路径）。
+MIGRATE_FLAG="${DATA_DIR}/.migrated_from_transmission"
+if [ -f "$MIGRATE_FLAG" ]; then
+    echo "检测到从旧版本迁移的数据（$(grep '^MIGRATED_FROM=' "$MIGRATE_FLAG" 2>/dev/null | cut -d= -f2-)）"
+    # 纯 shell 提取 "download-dir" 的值（不依赖 python3）：取该键后的第一个字符串值。
+    # 路径可能带转义反斜杠（Windows 来源的配置），这里只处理常规 POSIX 路径。
+    MIGRATED_SAVE_PATH=$(grep -o '"download-dir"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_DIR" 2>/dev/null \
+        | head -1 | sed 's/.*:[[:space:]]*"\([^"]*\)".*/\1/')
+    if [ -n "$MIGRATED_SAVE_PATH" ] && [ "$MIGRATED_SAVE_PATH" != "$SAVE_PATH" ]; then
+        echo "沿用旧配置的下载目录: ${MIGRATED_SAVE_PATH}（忽略向导值 ${SAVE_PATH}）"
+        SAVE_PATH="$MIGRATED_SAVE_PATH"
+    fi
+fi
+
 # 网关模式：端口固定内部值
-WEBUI_PORT="9090"
+WEBUI_PORT="9091"
 
 echo "正在应用配置..."
 echo "下载目录: ${SAVE_PATH}"
@@ -41,17 +56,115 @@ chmod 755 "$DATA_DIR" 2>/dev/null || true
 chmod 755 "$DATA_DIR/torrents" 2>/dev/null || true
 
 # 确保临时目录存在且权限正确（防止 @apptemp 权限问题）
+# 700 而不是 777：pid 文件就落在该目录，世界可写会让同机其他用户能预置软链/伪造 pid。
 if [ -n "$TRIM_PKGTMP" ]; then
     mkdir -p "$TRIM_PKGTMP" 2>/dev/null || true
     chown -R package:package "$TRIM_PKGTMP" 2>/dev/null || true
-    chmod 777 "$TRIM_PKGTMP" 2>/dev/null || true
+    chmod 700 "$TRIM_PKGTMP" 2>/dev/null || true
 fi
 
-# 确保下载目录存在（@appshare 下自动创建）
+# 确保下载目录存在（@appshare 下自动创建）。
+# 已有目录只改**顶层**属主：递归 chown -R 会把共享目录里其它用户/其它应用的文件
+# 一起夺权，不可逆（真机上一旦指向已有的照片/文档目录就会出这种事）。
 if [ -d "$SAVE_PATH" ]; then
-    chown -R package:package "$SAVE_PATH" 2>/dev/null || true
+    chown package:package "$SAVE_PATH" 2>/dev/null || true
 elif echo "$SAVE_PATH" | grep -qE '^/vol[0-9]+/@appshare/'; then
     mkdir -p "$SAVE_PATH" 2>/dev/null && chown -R package:package "$SAVE_PATH" 2>/dev/null || echo "警告：无法自动创建下载目录（${SAVE_PATH}），可能因权限不足" > "$TRIM_TEMP_LOGFILE"
+fi
+
+# ---------------------------------------------------------------------------
+# 旧包名配置的兜底沿用（在生成默认配置之前）
+#
+# 实测：仅靠 install_init 迁移数据不可靠——安装流程在某些路径下会重建目录，
+# 或迁移判定误判，导致新目录最终只有一份「默认 settings.json」，
+# 而用户原来的下载目录/端口等设置全部丢失，面板连不上 daemon。
+#
+# 这里加一道最直接的保护：新目录没有配置文件时，若旧包存在真实配置，
+# 直接复制过来。旧配置是经过用户长期使用验证的，比安装模板可靠。
+#
+# ⚠️ 退役计划：与 cmd/migrate_from_transmission 共用同一个截止版本 4.1.5
+#    （见 README「退役条件」）。上游进入 4.1.6 或更高版本线时，本函数与调用处
+#    一起删除。
+#    守卫：越过截止版本后直接返回非 0，不再沿用旧配置（新装用户本就没有旧包）。
+# ---------------------------------------------------------------------------
+LEGACY_CONFIG_UNTIL_UPSTREAM="4.1.5"
+
+# 当前应用版本是否仍在「沿用旧包配置」的服务范围内。
+# 取 TRIM_APPVER 前三段与截止版本做数值比较；解析不出时返回 0（保守：继续沿用）。
+legacy_config_active() {
+    local ver="${TRIM_APPVER:-}"
+    [ -z "$ver" ] && return 0
+    local upstream
+    upstream="$(echo "$ver" | sed -E 's/-.*$//' | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+    case "$upstream" in
+        [0-9]*.[0-9]*.[0-9]*) ;;
+        *) return 0 ;;
+    esac
+    local u1 u2 u3 l1 l2 l3
+    u1="${upstream%%.*}";              local rest="${upstream#*.}"
+    u2="${rest%%.*}";                  u3="${rest#*.}"
+    l1="${LEGACY_CONFIG_UNTIL_UPSTREAM%%.*}"; local lrest="${LEGACY_CONFIG_UNTIL_UPSTREAM#*.}"
+    l2="${lrest%%.*}";                 l3="${lrest#*.}"
+    if [ "$u1" -gt "$l1" ]; then return 1; fi
+    [ "$u1" -lt "$l1" ] && return 0
+    if [ "$u2" -gt "$l2" ]; then return 1; fi
+    [ "$u2" -lt "$l2" ] && return 0
+    if [ "$u3" -gt "$l3" ]; then return 1; fi
+    return 0
+}
+
+find_old_settings() {
+    # 退役守卫：越过截止版本线后不再沿用旧包配置
+    if ! legacy_config_active; then
+        echo "当前版本 ${TRIM_APPVER:-?} 已越过沿用旧配置的截止版本 ${LEGACY_CONFIG_UNTIL_UPSTREAM}，跳过"
+        return 1
+    fi
+    # 旧包数据目录：与新数据目录同级的 @appdata/transmission
+    local parent old
+    parent="$(dirname "$DATA_DIR")"
+    old="${parent}/transmission/settings.json"
+    if [ -f "$old" ]; then
+        echo "$old"
+        return 0
+    fi
+    # 兜底：沿父目录向上找 @appdata
+    local d="$DATA_DIR"
+    local i=0
+    while [ $i -lt 4 ]; do
+        d="$(dirname "$d")"
+        [ "$d" = "/" ] && break
+        if [ "${d##*/}" = "@appdata" ] && [ -f "${d}/transmission/settings.json" ]; then
+            echo "${d}/transmission/settings.json"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+OLD_SETTINGS=""
+# 是否首次安装（本包自己的配置此前不存在）。
+# 用于决定端口是否要重置为本包默认值：
+#   首次安装（含从旧包迁移）-> 重置，避免与旧包抢端口
+#   覆盖安装/重装          -> 保留，用户可能已自定义过端口
+IS_FRESH_INSTALL=0
+if [ ! -f "$CONFIG_DIR" ]; then
+    IS_FRESH_INSTALL=1
+    if OLD_SETTINGS="$(find_old_settings)"; then
+        echo "检测到旧版本配置：${OLD_SETTINGS}"
+        echo "沿用旧配置（保留原下载目录、端口等设置）"
+        if cp -p "$OLD_SETTINGS" "$CONFIG_DIR" 2>/dev/null; then
+            # 权限归应用运行用户
+            chown package:package "$CONFIG_DIR" 2>/dev/null || true
+            chmod 644 "$CONFIG_DIR" 2>/dev/null || true
+            echo "已沿用旧配置"
+        else
+            echo "警告：沿用旧配置失败，将生成默认配置" > "$TRIM_TEMP_LOGFILE"
+            OLD_SETTINGS=""
+        fi
+    fi
+else
+    echo "检测到本包已有配置（覆盖安装），保留用户原有端口等设置"
 fi
 
 # 检查配置文件是否已存在（用户卸载时可能保留了配置）
@@ -60,10 +173,17 @@ if [ -f "$CONFIG_DIR" ]; then
 
     # 用 python3 安全更新 JSON（避免 sed 注入特殊字符破坏配置/密码）
     # 密码经环境变量传递，避免出现在命令行/进程列表中
-    RPC_PASSWORD_VAL="$RPC_PASSWORD" python3 - "$CONFIG_DIR" "$RPC_USERNAME" "$SAVE_PATH" << 'PYEOF'
+    # 关键：若是沿用旧配置，download-dir 必须保持旧值，不能被向导默认值覆盖
+    KEEP_SAVE_PATH="$OLD_SETTINGS" RPC_PASSWORD_VAL="$RPC_PASSWORD" \
+    FORCE_RPC_PORT="$WEBUI_PORT" FORCE_PEER_PORT="51414" \
+    IS_FRESH_INSTALL="$IS_FRESH_INSTALL" \
+    FORCE_PIDFILE="${TRIM_PKGTMP}/${APP_NAME}.pid" \
+    FORCE_INCOMPLETE_DIR="${DATA_DIR}/incomplete" \
+    python3 - "$CONFIG_DIR" "$RPC_USERNAME" "$SAVE_PATH" << 'PYEOF'
 import json, os, sys
 config_path, username, save_path = sys.argv[1:4]
 password = os.environ.get("RPC_PASSWORD_VAL", "")
+keep_save = bool(os.environ.get("KEEP_SAVE_PATH", ""))
 try:
     with open(config_path, 'r', encoding='utf-8') as f:
         cfg = json.load(f)
@@ -75,8 +195,36 @@ if username:
     cfg["rpc-username"] = username
 if password:
     cfg["rpc-password"] = password
-if save_path:
+# 下载目录：沿用旧配置时保留原值，否则用向导值
+if save_path and not keep_save:
     cfg["download-dir"] = save_path
+# 端口：只在【首次安装】时设为本包的独立默认端口，覆盖安装保留用户已有设置。
+#
+# 背景：旧包 transmission 与本包可同时运行，两者历史默认端口相同（9090/51413）。
+# 若首次安装沿用旧配置带来的 rpc-port=9090，会和仍在运行的旧包（或 mihomo 等
+# 占用 9090 的其他程序）抢端口，导致 daemon 绑不上、面板 Bad Gateway。
+#
+# 判断「是否首次安装」：本次安装前 settings.json 不存在 => 新装；
+# 存在 => 覆盖安装/重装，用户可能已经改过端口，必须保留。
+# 这个信息由调用方通过 IS_FRESH_INSTALL 传入（"1" 表示新装）。
+is_fresh = os.environ.get("IS_FRESH_INSTALL", "") == "1"
+if is_fresh:
+    cfg["rpc-port"] = int(os.environ.get("FORCE_RPC_PORT", "9091"))
+    if cfg.get("peer-port") == 51413:
+        cfg["peer-port"] = int(os.environ.get("FORCE_PEER_PORT", "51414"))
+# pidfile / incomplete-dir：**必须指向本包自己的目录**。
+# 沿用旧配置会把旧包的路径一起带过来（如 /vol1/@apptemp/transmission/...），
+# 而本包以独立用户运行，写不进旧包目录，daemon 启动即失败：
+#   ERR daemon.cc:937 Couldn't save '.../@apptemp/transmission/transmission-daemon.pid': Permission denied (13)
+# 这是真机上「配置看着对、daemon 却起不来、连日志都没有」的真正原因。
+# 这两个路径每次都强制修正，因为它们是本包运行的必要条件，不是用户偏好。
+want_pidfile = os.environ.get("FORCE_PIDFILE", "")
+if want_pidfile:
+    cfg["pidfile"] = want_pidfile
+# 下载目录与临时目录同理，避免跨包写入
+want_incomplete = os.environ.get("FORCE_INCOMPLETE_DIR", "")
+if want_incomplete:
+    cfg["incomplete-dir"] = want_incomplete
 # 网关模式：禁用RPC认证（网关已认证）、绑定127.0.0.1、禁用临时目录
 cfg["rpc-authentication-required"] = False
 cfg["rpc-bind-address"] = "127.0.0.1"
@@ -129,8 +277,8 @@ else
     "lpd-enabled": true,
     "encryption": 1,
     "peer-limit-global": 200,
-    "peer-port": 51413,
-    "peer-port-random-on-start": true,
+    "peer-port": 51414,
+    "peer-port-random-on-start": false,
     "bind-address-ipv6": "::",
     "rpc-enabled": true,
     "rpc-authentication-required": false,
@@ -152,19 +300,81 @@ fi
 # 确保配置目录权限正确
 chown -R package:package "$DATA_DIR" 2>/dev/null || true
 
+# ---------------------------------------------------------------------------
+# 旧包名数据迁移的兜底调用
+#
+# 主入口在 install_init。但实测某些安装路径（卸载后重装、覆盖安装）下
+# install_init 未必会把数据带到新目录，而 install_callback 一定会执行
+# （它负责创建 settings.json）。这里再调一次，迁移脚本本身幂等：
+#   - 已经迁移过（新目录有真实用户配置）-> 立即跳过
+#   - 只有安装生成的默认配置（空壳）-> 继续迁移真实数据
+# 只有旧包数据存在且新目录是空壳/不存在时才会真正复制。
+# ---------------------------------------------------------------------------
+CALLBACK_DIR="$(cd "$(dirname "$0")" && pwd)"
+CALLBACK_MIGRATE="${CALLBACK_DIR}/migrate_from_transmission"
+[ -f "$CALLBACK_MIGRATE" ] || CALLBACK_MIGRATE="/var/apps/Transmission-SeedArk/cmd/migrate_from_transmission"
+if [ -f "$CALLBACK_MIGRATE" ]; then
+    echo "检查旧版本数据迁移..."
+    # 端口取本包算好的值：迁移脚本自己的默认值是 9091，不传就会把向导里选的端口冲掉。
+    WEBUI_PORT_OVERRIDE="$WEBUI_PORT" PEER_PORT_OVERRIDE="51414" \
+        bash "$CALLBACK_MIGRATE" || echo "警告：旧版本数据迁移未完成（旧数据已保留）" > "$TRIM_TEMP_LOGFILE"
+    # 迁移可能更新了 settings.json（沿用旧下载目录），重新读取
+    if [ -f "$CONFIG_DIR" ]; then
+        MIGRATED_SAVE=$(grep -o '"download-dir"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_DIR" 2>/dev/null \
+            | head -1 | sed 's/.*:[[:space:]]*"\([^"]*\)".*/\1/')
+        [ -n "$MIGRATED_SAVE" ] && SAVE_PATH="$MIGRATED_SAVE"
+        # 迁移落位时会把 stage 里的 settings.json 整份搬到新目录（旧配置原样），
+        # 从而覆盖上面刚强制好的「网关免密」。这里再压回去，否则旧配置里的
+        # rpc-bind-address=0.0.0.0 + 认证开关会把 RPC 直接暴露到局域网。
+        FORCE_PIDFILE="${TRIM_PKGTMP}/${APP_NAME}.pid" \
+        FORCE_INCOMPLETE_DIR="${DATA_DIR}/incomplete" \
+        python3 - "$CONFIG_DIR" << 'PYEOF' 2>/dev/null || echo "警告：迁移后配置纠偏失败，请检查 RPC 绑定与认证设置" >&2
+import json, os, sys
+path = sys.argv[1]
+try:
+    cfg = json.load(open(path, encoding='utf-8'))
+except Exception:
+    sys.exit(1)
+cfg["rpc-authentication-required"] = False
+cfg["rpc-bind-address"] = "127.0.0.1"
+cfg["incomplete-dir-enabled"] = False
+pid = os.environ.get("FORCE_PIDFILE", "")
+if pid:
+    cfg["pidfile"] = pid
+inc = os.environ.get("FORCE_INCOMPLETE_DIR", "")
+if inc:
+    cfg["incomplete-dir"] = inc
+json.dump(cfg, open(path, 'w', encoding='utf-8'), indent=4, ensure_ascii=False)
+PYEOF
+    fi
+else
+    echo "警告：未找到迁移脚本 $CALLBACK_MIGRATE" > "$TRIM_TEMP_LOGFILE"
+fi
+
+# 包内 cmd/* 无执行位（实测 fpk 为 0666），一律用 bash 调起；兜底路径按 appname 拼，
+# 不要指向旧包 transmission（两个包可以共存，指错会拉起旧包的服务）。
+MAIN_BIN="${CALLBACK_DIR}/main"
+[ -f "$MAIN_BIN" ] || MAIN_BIN="/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/main"
+
 # 同步网关免密凭证（重装/覆盖安装后 settings.json 密码可能已是 hash，需确保 .rpc_secret 有对应明文）
-"${TRIM_APPDEST}/cmd/main" write_secret 2>/dev/null || true
+if [ -f "$MAIN_BIN" ]; then
+    bash "$MAIN_BIN" write_secret || echo "警告：凭证同步失败，网关免密可能失效" >&2
+else
+    echo "警告：未找到 main 脚本（$MAIN_BIN），跳过凭证同步" >&2
+fi
 
 # IPv6 绑定归一化：覆盖安装（沿用旧配置）时把缺失/空的 bind-address-ipv6 归一化为 ::，
 # 避免 daemon 绑到启动时探测到的具体 IPv6 地址、地址变更后不重绑（transmission#873）
-"${TRIM_APPDEST}/cmd/main" fix_ipv6_bind 2>/dev/null || true
+if [ -f "$MAIN_BIN" ]; then
+    bash "$MAIN_BIN" fix_ipv6_bind || echo "警告：IPv6 绑定归一化失败" >&2
+fi
 
 echo ""
 echo "=================================="
 echo "Transmission 安装完成"
 echo "=================================="
 echo ""
-echo "网关模式: /app/transmission -> 127.0.0.1:8080 (seedark)"
+echo "网关模式: /app/Transmission-SeedArk（经 fnOS 网关 unix socket，无 TCP 端口）"
 echo ""
 echo "下载目录: ${SAVE_PATH}"
 echo "数据目录: $DATA_DIR"

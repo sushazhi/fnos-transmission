@@ -1,9 +1,59 @@
 #!/bin/bash
 # cmd/install_init - Transmission安装初始化脚本
-# 功能：验证安装前的必要条件
+# 功能：验证安装前的必要条件，并在首次安装时从旧包名 transmission 迁移数据
 
 echo "Transmission install_init started"
 
+APP_NAME="transmission-daemon"
+ERROR_LOG="${TRIM_TEMP_LOGFILE:-/tmp/${APP_NAME}_install.log}"
+
+# ---------------------------------------------------------------------------
+# [1] 旧包名数据迁移（必须最先执行）
+#
+# 包标识从 transmission 改为 Transmission-SeedArk 后，fnOS 会给新包分配全新的
+# @appdata/Transmission-SeedArk。旧应用的种子/任务/设置都在 @appdata/transmission，
+# 不迁移的话用户装完新包会看到「任务全空」，误以为数据丢失。
+# 迁移脚本幂等：新目录已有 settings.json 就直接跳过，重复安装不会覆盖用户数据。
+#
+# ⚠️ 定位脚本不能用 ${TRIM_APPDEST}/cmd/...：
+#    TRIM_APPDEST 是「已安装的 target 目录」= /vol{n}/@appcenter/{appname}，
+#    那里只有 app/ 的内容（bin/config/ui），**没有 cmd/**。
+#    生命周期脚本实际位于 /var/apps/{appname}/cmd/，与本脚本同目录。
+#    用 $0 取自身目录是最可靠的定位方式（安装期与运行期都成立）。
+# ---------------------------------------------------------------------------
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MIGRATE_BIN="${SCRIPT_DIR}/migrate_from_transmission"
+
+# 兜底：若同目录下没有，再试 /var/apps/<appname>/cmd（运行期路径）
+if [ ! -f "$MIGRATE_BIN" ]; then
+    APP_ROOT="$(dirname "$SCRIPT_DIR")"
+    for cand in "/var/apps/Transmission-SeedArk/cmd/migrate_from_transmission" \
+                "${APP_ROOT}/../../cmd/migrate_from_transmission"; do
+        if [ -f "$cand" ]; then
+            MIGRATE_BIN="$cand"
+            break
+        fi
+    done
+fi
+
+# 注意：fnOS 打包后 cmd/* 不带执行位（包里是 666），系统用 sh 调起生命周期脚本。
+# 因此这里不能依赖 -x 判断，存在即用 bash 执行。
+if [ -f "$MIGRATE_BIN" ]; then
+    if ! bash "$MIGRATE_BIN"; then
+        # 迁移失败不阻断安装：全新安装一个空应用是可用状态，且旧数据原样保留，
+        # 用户可以之后再手动执行迁移。这里只把情况告诉用户。
+        echo "警告：旧版本数据迁移未完成，新版本可能看不到原有的下载任务。" >> "$ERROR_LOG"
+        echo "旧数据仍保留在 @appdata/transmission，可在确认后手动恢复。" >> "$ERROR_LOG"
+        echo "旧数据迁移未完成（旧数据已原样保留，不影响安装）"
+    fi
+else
+    echo "警告：未找到迁移脚本（已尝试 ${SCRIPT_DIR} 与 /var/apps/Transmission-SeedArk/cmd）" >> "$ERROR_LOG"
+    echo "旧数据迁移跳过：找不到 migrate_from_transmission"
+fi
+
+# ---------------------------------------------------------------------------
+# [2] 下载目录校验
+# ---------------------------------------------------------------------------
 # 获取下载目录配置
 SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
 

@@ -326,6 +326,10 @@ def _fetch_single(url, dest, user_agent, max_size, total_timeout, emit,
                     raise DownloadError("内容超过大小上限")
         if got == 0:
             raise DownloadError("下载内容为空")
+        if total > 0 and got != total:
+            # 连接提前关闭（截断）时 read() 只返回空串，不校验 Content-Length
+            # 就会把半截 ELF/tar.gz 当成「下载完成」。
+            raise DownloadError("下载不完整（%d/%d 字节）" % (got, total))
 
 
 # ---------------------------------------------------------------------------
@@ -551,6 +555,10 @@ def download_parallel(url, dest, mirrors=None, chunk=CHUNK_SIZE, workers=CHUNK_W
         raise DownloadError("分片 %d（bytes %d-%d）重试后仍失败: %s" % (index, start, end, last))
 
     abort = [False]
+    # fallback_only 只在「并行无收益」的监视线程里置真；abort 在 join 之后也会被
+    # 无条件置真（让排队中的 worker 退出），若用它决定是否回退单流，那么「分片重试
+    # 耗尽」这类真失败会被误判成回退条件，下面的 missing/failures 报错永远走不到。
+    fallback_only = [False]
     with open(tmp, "wb") as f:
         f.truncate(size)
 
@@ -586,6 +594,7 @@ def download_parallel(url, dest, mirrors=None, chunk=CHUNK_SIZE, workers=CHUNK_W
         while not abort[0] and any(t.is_alive() for t in threads):
             time.sleep(0.5)
             if arrange_abort():
+                fallback_only[0] = True
                 abort[0] = True
                 emit("    并行未提速（平均单连接 %.0f KB/s < 基线 %.0f KB/s），回退单流"
                      % (median_speed() / 1024, BASELINE_SPEED / 1024))
@@ -597,7 +606,7 @@ def download_parallel(url, dest, mirrors=None, chunk=CHUNK_SIZE, workers=CHUNK_W
     abort[0] = True
     mt.join(timeout=1.0)
 
-    if abort[0] and not all(done):
+    if fallback_only[0] and not all(done):
         if os.path.exists(tmp):
             os.remove(tmp)
         return download(url, dest, mirrors=ms, description=description,

@@ -17,6 +17,21 @@ DATA_DIR="${TRIM_PKGVAR}"
 CONFIG_DIR="${DATA_DIR}/settings.json"
 PID_FILE="${TRIM_PKGTMP}/${APP_NAME}.pid"
 
+# 生命周期脚本位于 /var/apps/{appname}/cmd/，与本脚本同目录且**没有执行位**
+# （包内实测 0666，fnOS 用 sh 调起），而 ${TRIM_APPDEST}/cmd/main 根本不存在。
+# 所以一律用 -f 判定、bash 调起，兜底路径按 appname 拼。
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MAIN_BIN="${SCRIPT_DIR}/main"
+[ -f "$MAIN_BIN" ] || MAIN_BIN="/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/main"
+
+# pid 文件里的 PID 可能是掉电/崩溃后残留、被系统复用给别的进程，kill 前先核对身份。
+pid_is_our_daemon() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    ps -p "$pid" >/dev/null 2>&1 || return 1
+    ps -o args= -p "$pid" 2>/dev/null | grep -Fq -- "--config-dir ${DATA_DIR}"
+}
+
 # 备份到shares目录（fnOS卸载/升级时保留）
 # 解析 TRIM_DATA_SHARE_PATHS 中的多个共享路径，取第一个可用的，避免单一路径解析失败导致备份丢失
 SHARE_DIR=""
@@ -49,27 +64,25 @@ echo ""
 echo "[1/3] 停止 ${APP_NAME} 服务..."
 
 STOPPED=false
-if [ -x "${TRIM_APPDEST}/cmd/main" ]; then
-    "${TRIM_APPDEST}/cmd/main" stop && STOPPED=true || echo "停止命令执行失败或服务已停止"
-    rm -f "${TRIM_APPDEST}/transmission.sock" 2>/dev/null || true
-elif [ -f "$PID_FILE" ]; then
+if [ -f "$MAIN_BIN" ]; then
+    bash "$MAIN_BIN" stop && STOPPED=true || echo "停止命令执行失败或服务已停止"
+    rm -f "${TRIM_APPDEST}/Transmission-SeedArk.sock" 2>/dev/null || true
+elif [ -f "$PID_FILE" ] && pid_is_our_daemon "$(cat "$PID_FILE" 2>/dev/null)"; then
     PID=$(cat "$PID_FILE")
+    echo "停止进程 (PID: $PID)..."
+    kill "$PID" 2>/dev/null || true
+
+    TIMEOUT=30
+    while ps -p "$PID" > /dev/null 2>&1 && [ $TIMEOUT -gt 0 ]; do
+        sleep 1
+        TIMEOUT=$((TIMEOUT - 1))
+    done
+
     if ps -p "$PID" > /dev/null 2>&1; then
-        echo "停止进程 (PID: $PID)..."
-        kill "$PID" 2>/dev/null || true
-
-        TIMEOUT=30
-        while ps -p "$PID" > /dev/null 2>&1 && [ $TIMEOUT -gt 0 ]; do
-            sleep 1
-            TIMEOUT=$((TIMEOUT - 1))
-        done
-
-        if ps -p "$PID" > /dev/null 2>&1; then
-            echo "强制终止进程..."
-            kill -9 "$PID" 2>/dev/null || true
-        fi
-        STOPPED=true
+        echo "强制终止进程..."
+        kill -9 "$PID" 2>/dev/null || true
     fi
+    STOPPED=true
 fi
 
 rm -f "$PID_FILE"
@@ -78,6 +91,23 @@ if [ "$STOPPED" = true ]; then
     echo "服务已停止"
 else
     echo "服务已停止或停止失败，继续升级"
+fi
+
+# ---------------------------------------------------------------------------
+# 旧包名数据迁移（transmission -> Transmission-SeedArk）
+#
+# 从旧包名装过来的用户走的是「安装」而不是「升级」，正常情况下由 install_init 迁移。
+# 但如果用户是先在应用中心卸载旧包、再装新包，或旧包的 install_init 没跑到，这里补一次。
+# 脚本幂等：新目录已有 settings.json 就跳过，不会覆盖升级流程已恢复的数据。
+# ---------------------------------------------------------------------------
+# 生命周期脚本位于 /var/apps/{appname}/cmd/，与本脚本同目录；
+# TRIM_APPDEST 指向 @appcenter（只有 app/ 内容，没有 cmd/），不能用它拼路径。
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MIGRATE_BIN="${SCRIPT_DIR}/migrate_from_transmission"
+[ -f "$MIGRATE_BIN" ] || MIGRATE_BIN="/var/apps/Transmission-SeedArk/cmd/migrate_from_transmission"
+# 包内 cmd/* 不带执行位（fnOS 用 sh 调起），存在即用 bash 执行
+if [ -f "$MIGRATE_BIN" ]; then
+    bash "$MIGRATE_BIN" || echo "警告：旧版本数据迁移未完成（旧数据已保留），可稍后手动执行 bash ${MIGRATE_BIN}"
 fi
 
 # 处理数据
@@ -99,8 +129,8 @@ else
     # 导致升级后种子文件丢失。
     if [ -d "$DATA_DIR" ]; then
         # 备份前再次确保 daemon 完全停止，避免运行中写入导致 torrents/resume 备份不完整
-        if [ -x "${TRIM_APPDEST}/cmd/main" ]; then
-            "${TRIM_APPDEST}/cmd/main" stop >/dev/null 2>&1 || true
+        if [ -f "$MAIN_BIN" ]; then
+            bash "$MAIN_BIN" stop >/dev/null 2>&1 || true
         fi
         # 保护：备份目录绝不能位于数据目录内部（防止备份到自身造成数据损坏）
         case "$SHARE_DIR/" in
