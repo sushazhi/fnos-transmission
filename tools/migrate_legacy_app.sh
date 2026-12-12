@@ -1,26 +1,30 @@
 #!/bin/bash
-# migrate_legacy_app.sh - 把旧包名 transmission 的数据迁到 fnos-transmission（必须在 NAS 上以 root 运行）
+# migrate_legacy_app.sh - 把旧包名 transmission 的数据迁到当前包名（必须在 NAS 上以 root 运行）
 #
 # 为什么需要它
-#   包名（manifest 的 appname）从 transmission 改成了 fnos-transmission，fnOS 把两者当成两个
-#   不同的应用：旧数据在 @appdata/transmission 与 @appshare/transmission，新应用用
-#   @appdata/fnos-transmission 与 @appshare/fnos-transmission，所以应用中心里没有「升级」
-#   这一步，数据不会自动跟过去。新包的 install_callback 会在新目录还没初始化时从旧目录合并一次。
+#   包名（manifest 的 appname）改过两次：transmission → fnos-transmission → Transmission-SeedArk。
+#   每次改包名 fnOS 都把它当成一个全新的应用，旧数据不会跟过去，应用中心里也没有「升级」这一步。
+#   新包的 install_callback 会在新目录还没初始化时从旧目录合并一次。
+#
+#   ⚠️ 本脚本里的新应用名必须与 manifest 的 appname 一致（当前 Transmission-SeedArk）。
+#      写错的话脚本会对着一个不存在的 @appdata 目录快照/恢复：既看不到真实新数据，
+#      恢复也不落到应用真正使用的目录，表现是「跑完却说找不到数据」。
+#      可用 APP_NAME=<包名> 覆盖，或先 `grep '^appname' manifest` 核对。
 #
 #   fnOS 会在应用装上 / 升级完成 / 卸载后删除 @appdata/<包名>，只有 @appshare/<包名> 会留下
 #   —— 所以必须在旧应用还在的时候，先把快照放进它的共享目录。
 #
 # 用法（在 NAS 上执行，先开 SSH 并 sudo -i）
 #   bash migrate_legacy_app.sh 1                 # 阶段一：快照旧数据 + 备份旧共享数据
-#   （应用中心卸载 Transmission 的「旧应用」（数据保留）→ 安装 fnos-transmission 新包）
+#   （应用中心卸载 Transmission 的「旧应用」（数据保留）→ 安装当前新包）
 #   bash migrate_legacy_app.sh 2                 # 阶段二（仅当新应用没自动拿到数据）：从快照恢复
 #
 #   不传参数时两个阶段都跑一遍（第二阶段会先判断是否真的有数据缺失）。
 set -uo pipefail
 
 VOL="${1:-1}"
-APP_NAME="fnos-transmission"
-LEGACY_NAME="transmission"
+APP_NAME="${APP_NAME:-Transmission-SeedArk}"
+LEGACY_NAME="${LEGACY_NAME:-transmission}"
 
 DATA_DIR="/vol${VOL}/@appdata/${APP_NAME}"
 SHARE_DIR="/vol${VOL}/@appshare/${APP_NAME}"
@@ -65,7 +69,7 @@ phase1() {
     echo ""
     echo "快照完成。接下来在应用中心："
     echo "  1) 卸载旧的 Transmission（数据选择「保留」）"
-    echo "  2) 安装 fnos-transmission 新包 —— 安装回调会探测 ${LEGACY_DATA} 并自动合并配置与种子，"
+    echo "  2) 安装当前新包（${APP_NAME}）—— 安装回调会探测 ${LEGACY_DATA} 并自动合并配置与种子，"
     echo "     若旧目录已被删除，也会自动从 ${LEGACY_SHARE}/.migrate-previous 恢复"
     echo "  3) 文件（下载目录）不搬动，只把设置里的下载路径改到 /vol${VOL}/@appshare/${APP_NAME}/downloads"
     echo "     若要沿用旧目录，安装/启动后到面板「设置」里重新选一次即可"

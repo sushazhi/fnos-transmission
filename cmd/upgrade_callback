@@ -4,6 +4,27 @@
 
 APP_NAME="transmission-daemon"
 
+# BIN_DIR 自适应（与 cmd/main 的 resolve_bin_dir 同一套逻辑）
+# TRIM_APPDEST 在不同调用场景可能是 /var/apps/{appname} 或 /var/apps/{appname}/target，
+# 直接拼 /bin 会在前一种取值下 chmod 失败并让整次升级报错退出。
+resolve_bin_dir() {
+    local cand
+    for cand in \
+        "${TRIM_APPDEST}/bin" \
+        "${TRIM_APPDEST}/target/bin" \
+        "/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/target/bin" \
+        "/vol1/@appcenter/${TRIM_APPNAME:-Transmission-SeedArk}/bin"
+    do
+        if [ -d "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    echo "${TRIM_APPDEST}/bin"
+    return 1
+}
+BIN_DIR="$(resolve_bin_dir)"
+
 # 写入错误日志并退出
 ERROR_LOG="${TRIM_TEMP_LOGFILE:-/tmp/${APP_NAME}_error.log}"
 error_exit() {
@@ -12,7 +33,6 @@ error_exit() {
     echo "$message" > "$ERROR_LOG"
     exit $exit_code
 }
-BIN_DIR="${TRIM_APPDEST}/bin"
 DATA_DIR="${TRIM_PKGVAR}"
 CONFIG_DIR="${DATA_DIR}/settings.json"
 CONFIG_FILE="${CONFIG_DIR}"
@@ -141,12 +161,16 @@ if [ "$BACKUP_EXISTS" = true ]; then
     fi
 
     # 修复数据目录权限（确保可写）
-    # .rpc_secret 是 RPC 明文口令，必须 0600：下面的 644 循环要排除它。
+    # .rpc_secret 与 settings.json 都可能含 RPC 明文口令：
+    #   .rpc_secret 一直是明文；settings.json 在 daemon 重新 hash 之前、
+    #   或被 main 的 write_rpc_secret 回写之后也是明文。
+    # 两者都必须 0600，所以下面的 644 循环要把它们一起排除掉。
     chown -R package:package "$DATA_DIR" 2>/dev/null || true
     chmod 755 "$DATA_DIR" 2>/dev/null || true
     find "$DATA_DIR" -type d -exec chmod 755 {} \; 2>/dev/null || true
-    find "$DATA_DIR" -type f ! -name '.rpc_secret' -exec chmod 644 {} \; 2>/dev/null || true
+    find "$DATA_DIR" -type f ! -name '.rpc_secret' ! -name 'settings.json' -exec chmod 644 {} \; 2>/dev/null || true
     [ -f "$DATA_DIR/.rpc_secret" ] && chmod 600 "$DATA_DIR/.rpc_secret" 2>/dev/null || true
+    [ -f "$CONFIG_DIR" ] && chmod 600 "$CONFIG_DIR" 2>/dev/null || true
 
     # 确保临时目录权限正确（700：pid 文件在此目录，世界可写可被预置软链/伪造 pid）
     if [ -n "$TRIM_PKGTMP" ]; then
@@ -166,12 +190,13 @@ else
     
     if [ "$CONFIG_EXISTS" = true ]; then
         echo "发现现有数据，使用当前数据"
-        # 修复数据目录权限（确保可写；.rpc_secret 单独 0600，见上面的说明）
+        # 修复数据目录权限（确保可写；.rpc_secret 与 settings.json 单独 0600，见上面的说明）
         chown -R package:package "$DATA_DIR" 2>/dev/null || true
         chmod 755 "$DATA_DIR" 2>/dev/null || true
         find "$DATA_DIR" -type d -exec chmod 755 {} \; 2>/dev/null || true
-        find "$DATA_DIR" -type f ! -name '.rpc_secret' -exec chmod 644 {} \; 2>/dev/null || true
+        find "$DATA_DIR" -type f ! -name '.rpc_secret' ! -name 'settings.json' -exec chmod 644 {} \; 2>/dev/null || true
         [ -f "$DATA_DIR/.rpc_secret" ] && chmod 600 "$DATA_DIR/.rpc_secret" 2>/dev/null || true
+        [ -f "$CONFIG_DIR" ] && chmod 600 "$CONFIG_DIR" 2>/dev/null || true
     else
         echo "无备份且无现有数据，保持默认配置"
         mkdir -p "$(dirname "$CONFIG_DIR")"

@@ -198,7 +198,7 @@ if [ "$ISSUES" = 1 ]; then
     case "$CONFIG_VAL" in
         MISSING|EMPTY)
             echo "      配置里 bind-address-ipv6 为空/缺失，正是上游默认行为；修复："
-            echo "      /var/apps/transmission/cmd/main fix_ipv6_bind && /var/apps/transmission/cmd/main restart"
+            echo "      /var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/main fix_ipv6_bind && /var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/main restart"
             ;;
     esac
     exit 1

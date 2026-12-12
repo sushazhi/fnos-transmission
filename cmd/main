@@ -458,9 +458,9 @@ start() {
     # 创建必要目录（权限不足时自动修复或降级）
     PID_DIR="$(dirname "$PID_FILE")"
     if ! mkdir -p "$PID_DIR" 2>/dev/null; then
-        if [ -d "$PID_DIR" ]; then
-            chmod 777 "$PID_DIR" 2>/dev/null || true
-        fi
+        # 不要为了「让它可写」而 chmod 777：pid 文件就落在这个目录，
+        # 世界可写等于允许同机其它用户预置软链或伪造 pid 文件。
+        # 不可写就走下面的 /tmp 降级路径（那里本来就只属于本应用用户）。
         if [ ! -w "$PID_DIR" ] 2>/dev/null; then
             echo "警告：$PID_DIR 不可写，降级使用 /tmp/${APP_NAME}" >> "$LOG_FILE"
             PID_DIR="/tmp/${APP_NAME}"

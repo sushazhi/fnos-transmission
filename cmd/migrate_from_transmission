@@ -22,7 +22,8 @@
 #   * 仅在安装（INSTALL）与升级（UPGRADE）场景执行；卸载、配置变更不触发。
 #
 # 用法：migrate_from_transmission [--force]
-#   --force  即使新目录已有数据也重新迁移（会先备份现有新目录，慎用）
+#   --force  即使新目录已有数据也重新迁移（现有同名项会先移入
+#            ${NEW_DATA_DIR}/.force-backup-<时间戳>，确认无误后可自行删除）
 
 set -u
 
@@ -284,9 +285,15 @@ fi
 # 正确做法：允许个别文件失败，用关键数据（torrents/resume/settings.json）
 # 的存在性与数量来判定成功与否。读不到的个别文件不影响使用——
 # 它们会在 daemon 首次启动时重新生成。
-cp -a "${OLD_DATA_DIR}/." "$STAGE_DIR"/ 2>/dev/null || true
+# 只复制一次。
+#
+# 早期这里写了两遍 `cp -a`：第一遍真正复制，第二遍仅仅是为了把 stderr 收集起来数
+# "Permission denied" 的条数。结果整个旧数据目录被复制两遍——任务多、blocklist 大的
+# 设备上安装时间直接翻倍，而第二遍的产出还被丢弃了。
+# 现在一次复制，把 stderr 留在变量里用于统计。
+CP_LOG=$(cp -a "${OLD_DATA_DIR}/." "$STAGE_DIR"/ 2>&1) || true
 # 记录有多少项因权限被跳过，便于排查（不阻断流程）
-PERM_SKIPPED=$(cp -a "${OLD_DATA_DIR}/." "$STAGE_DIR"/ 2>&1 | grep -c "Permission denied" || true)
+PERM_SKIPPED=$(printf '%s\n' "${CP_LOG:-}" | grep -c "Permission denied" || true)
 [ "${PERM_SKIPPED:-0}" -gt 0 ] && log "提示：${PERM_SKIPPED} 个文件因权限跳过（属旧包私有文件，daemon 会重新生成）"
 
 # 复制完整性自检：只以【关键数据】为准，不以「有没有 settings.json」为准。
@@ -386,13 +393,34 @@ fi
 #   文件逐个 mv 进 NEW_DATA_DIR —— 从仓库根目录跑测试时整个仓库被搬空。
 #   下面的 [ -d "$STAGE_DIR" ] 与 NEW_DATA_DIR != STAGE_DIR 断言是第二道防线。
 mkdir -p "$NEW_DATA_DIR" 2>/dev/null || true
+
+# --force 会覆盖新数据目录里的同名内容，必须真的留一份可回滚副本。
+# 用法注释里写着「会先备份现有新目录」，但早期实现是直接 rm -rf 同名项，备份并不存在——
+# 文档承诺与行为不符，而代价是用户已有的种子被删掉。
+FORCE_BACKUP=""
+if [ "$FORCE" -eq 1 ] && [ -n "$(ls -A "$NEW_DATA_DIR" 2>/dev/null)" ]; then
+    FORCE_BACKUP="${NEW_DATA_DIR}/.force-backup-$(date '+%Y%m%d-%H%M%S')"
+    if mkdir -p "$FORCE_BACKUP" 2>/dev/null; then
+        log "--force：现有新目录内容将先移入备份 ${FORCE_BACKUP}"
+    else
+        FORCE_BACKUP=""
+        log "--force：无法创建备份目录，同名项仍会被直接删除（备份不可用）"
+    fi
+fi
+
 PLACE_FAILED=""
 if [ -z "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ] || [ "$STAGE_DIR" = "$NEW_DATA_DIR" ]; then
     PLACE_FAILED="(暂存目录异常: ${STAGE_DIR:-<空>})"
 elif ! ( cd "$STAGE_DIR" 2>/dev/null || exit 1
          for item in * .[!.]* ..?*; do
              [ -e "$item" ] || continue
-             rm -rf "${NEW_DATA_DIR}/${item}" 2>/dev/null || true
+             if [ -n "$FORCE_BACKUP" ] && [ -e "${NEW_DATA_DIR}/${item}" ]; then
+                 # 先搬进备份（同一文件系统内 rename，不复制数据），失败才退化为直接删除
+                 mv "${NEW_DATA_DIR}/${item}" "${FORCE_BACKUP}/" 2>/dev/null \
+                     || rm -rf "${NEW_DATA_DIR}/${item}" 2>/dev/null || true
+             else
+                 rm -rf "${NEW_DATA_DIR}/${item}" 2>/dev/null || true
+             fi
              mv "$item" "${NEW_DATA_DIR}/" 2>/dev/null || exit 1
          done ); then
     PLACE_FAILED="(移动失败)"

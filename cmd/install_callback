@@ -2,7 +2,29 @@
 # cmd/install_callback - Transmission安装后置脚本
 
 APP_NAME="transmission-daemon"
-BIN_DIR="${TRIM_APPDEST}/bin"
+
+# BIN_DIR 自适应（与 cmd/main 的 resolve_bin_dir 同一套逻辑）
+# TRIM_APPDEST 在应用中心场景是 /var/apps/{appname}（其下没有 bin/，只有 target 软链），
+# 在其它场景是 /var/apps/{appname}/target。早期这里直接拼 ${TRIM_APPDEST}/bin，
+# 一旦命中前一种取值，下面的 chmod 必失败并 exit 1 —— 表现是「安装失败」，
+# 而真正原因只是一个目录层级，排查成本极高。逐个候选探测，别赌单一路径。
+resolve_bin_dir() {
+    local cand
+    for cand in \
+        "${TRIM_APPDEST}/bin" \
+        "${TRIM_APPDEST}/target/bin" \
+        "/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/target/bin" \
+        "/vol1/@appcenter/${TRIM_APPNAME:-Transmission-SeedArk}/bin"
+    do
+        if [ -d "$cand" ]; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    echo "${TRIM_APPDEST}/bin"
+    return 1
+}
+BIN_DIR="$(resolve_bin_dir)"
 DATA_DIR="${TRIM_PKGVAR}"
 CONFIG_DIR="${DATA_DIR}/settings.json"
 
@@ -156,7 +178,12 @@ if [ ! -f "$CONFIG_DIR" ]; then
         if cp -p "$OLD_SETTINGS" "$CONFIG_DIR" 2>/dev/null; then
             # 权限归应用运行用户
             chown package:package "$CONFIG_DIR" 2>/dev/null || true
-            chmod 644 "$CONFIG_DIR" 2>/dev/null || true
+            # 600 而不是 644：settings.json 里的 rpc-password 可能是明文
+            # （install/config 写入明文、main 的 write_rpc_secret 也会把 .rpc_secret
+            # 的明文回写进来，直到 daemon 启动后重新 hash 才变回 $hash 形态）。
+            # .rpc_secret 特意设成 600，同一份口令在旁边的 settings.json 里却是 644，
+            # 等于白做——同机其它应用用户能直接读。
+            chmod 600 "$CONFIG_DIR" 2>/dev/null || true
             echo "已沿用旧配置"
         else
             echo "警告：沿用旧配置失败，将生成默认配置" > "$TRIM_TEMP_LOGFILE"

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""migrate_legacy_app.py - 把旧包名 transmission 的数据迁到 fnos-transmission（在 NAS 上以 root 运行）
+"""migrate_legacy_app.py - 把旧包名 transmission 的数据迁到当前包名（在 NAS 上以 root 运行）
 
-包名（manifest 的 appname）从 transmission 改成了 fnos-transmission，fnOS 把两者当成两个不同
-的应用：旧数据在 @appdata/transmission、@appshare/transmission，新应用用
-@appdata/fnos-transmission、@appshare/fnos-transmission，所以应用中心里没有「升级」这一步。
+包名（manifest 的 appname）改过两次：transmission → fnos-transmission → Transmission-SeedArk。
+每次改包名 fnOS 都把它当成一个全新的应用，旧数据不会跟过去，应用中心里也没有「升级」这一步。
+
+⚠️ 本脚本的 APP_NAME 必须与 manifest 的 appname 一致（当前 Transmission-SeedArk）。
+   写错的话脚本会对着一个不存在的 @appdata 目录快照/恢复：既看不到真实新数据，恢复也不落到
+   应用真正使用的目录，表现是「跑完却说找不到数据」。可用环境变量 APP_NAME=<包名> 覆盖，
+   或先 `grep '^appname' manifest` 核对。
 
 新包的 install_callback 会在新目录还没初始化时从旧目录合并一次并把属主交给新应用。
 但 fnOS 会在应用装上 / 升级完成 / 卸载后删除 @appdata/<包名>，只有 @appshare/<包名> 会留下，
@@ -11,7 +15,7 @@
 
 用法（在 NAS 上执行，sudo -i 之后）：
     python3 migrate_legacy_app.py 1        # 阶段一：快照旧数据到 @appshare/transmission/.migrate-previous
-    # 应用中心卸载旧应用（保留数据）→ 安装 fnos-transmission
+    # 应用中心卸载旧应用（保留数据）→ 安装当前新包
     python3 migrate_legacy_app.py 2        # 阶段二：万一新应用没自动拿到数据，从快照恢复
 
 不传阶段参数时两个阶段都执行（阶段二先判断是否真的缺数据）。
@@ -21,8 +25,8 @@ import posixpath
 import shutil
 import sys
 
-APP_NAME = "fnos-transmission"
-LEGACY_NAME = "transmission"
+APP_NAME = os.environ.get("APP_NAME", "Transmission-SeedArk")
+LEGACY_NAME = os.environ.get("LEGACY_NAME", "transmission")
 SNAPSHOT = ".migrate-previous"
 MARK = ".migrate-previous-info"
 
@@ -98,9 +102,9 @@ def phase1(data_dir, share_dir, legacy_data, legacy_share):
     log("")
     log("快照完成。接下来在应用中心：")
     log("  1) 卸载旧的 Transmission（数据选择「保留」）")
-    log("  2) 安装 fnos-transmission 新包 —— 安装回调会探测 %s 并自动合并配置与种子，" % legacy_data)
+    log("  2) 安装当前新包（%s）—— 安装回调会探测 %s 并自动合并配置与种子，" % (APP_NAME, legacy_data))
     log("     若旧目录已被删除，也会自动从 %s 恢复" % snap)
-    log("  3) 文件（下载内容）不会被搬动，只会把设置里的下载路径改到 @appshare/fnos-transmission/downloads")
+    log("  3) 文件（下载内容）不会被搬动，只会把设置里的下载路径改到 @appshare/%s/downloads" % APP_NAME)
     return 0
 
 
