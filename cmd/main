@@ -460,7 +460,7 @@ check_port_available() {
     # ss 优先（fnOS 自带），没有就用 netstat 兜底
     local in_use=0
     if command -v ss >/dev/null 2>&1; then
-        ss -ltnu 2>/dev/null | awk '{print $5}' | grep -qE "[:.]${port}$" && in_use=1
+        ss -ltnu 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
     elif command -v netstat >/dev/null 2>&1; then
         netstat -ltnu 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
     fi
