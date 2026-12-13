@@ -1,0 +1,63 @@
+name: Validate changes
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["optimize/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check shell syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in cmd/main cmd/install_callback cmd/upgrade_init cmd/upgrade_callback; do
+            echo "bash -n $script"
+            bash -n "$script"
+          done
+
+      - name: Compile Python sources and embedded scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPYCACHEPREFIX=/tmp/pycache
+          python3 -m py_compile build.py tools/gh_mirror.py tools/check_upstream.py
+          awk '
+            /<<.*PYEOF/ {
+              in_python = 1
+              count++
+              file = sprintf("/tmp/embedded-%02d.py", count)
+              next
+            }
+            in_python && /^PYEOF$/ {
+              close(file)
+              in_python = 0
+              next
+            }
+            in_python { print > file }
+          ' cmd/main
+          for script in /tmp/embedded-*.py; do
+            [ -f "$script" ] || continue
+            echo "python3 -m py_compile $script"
+            python3 -m py_compile "$script"
+          done
+
+      - name: Validate workflow YAML syntax
+        run: ruby -e 'require "yaml"; YAML.load_file(".github/workflows/build-and-release.yml"); YAML.load_file(".github/workflows/check-upstream.yml"); YAML.load_file(".github/workflows/validate.yml"); puts "Workflow YAML syntax OK"'
+
+      - name: Check patch whitespace
+        run: git diff --check
