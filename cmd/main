@@ -3,6 +3,19 @@
 
 APP_NAME="transmission-daemon"
 
+# 先初始化环境变量，再计算所有派生路径；兼容手工调用和不完整的 fnOS 环境。
+APP_ID="${TRIM_APPNAME:-Transmission-SeedArk}"
+if [ -z "${TRIM_APPDEST:-}" ]; then
+    SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)"
+    if [[ "$SCRIPT_PATH" =~ /var/apps/([^/]+)/cmd ]]; then
+        APP_ID="${BASH_REMATCH[1]}"
+    fi
+    TRIM_APPDEST="/var/apps/${APP_ID}"
+fi
+: "${TRIM_PKGTMP:=/var/tmp/${APP_ID}}"
+: "${TRIM_PKGVAR:=/var/lib/${APP_ID}}"
+export TRIM_APPDEST TRIM_PKGTMP TRIM_PKGVAR
+
 # BIN_DIR 自适应
 #
 # TRIM_APPDEST 的取值在不同调用场景下不一致，实测有两种：
@@ -51,15 +64,6 @@ MCP_PORT="${MCP_PORT:-9094}"
 # daemon RPC 端口（内部值，不暴露给用户；manager 通过 SA_URL 连接此端口）
 WEBUI_PORT="9091"
 
-# 检查环境变量
-if [ -z "$TRIM_APPDEST" ]; then
-    SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)"
-    if [[ "$SCRIPT_PATH" =~ /var/apps/([^/]+)/cmd ]]; then
-        export TRIM_APPDEST="/var/apps/${BASH_REMATCH[1]}"
-        export TRIM_PKGTMP="/var/tmp/${BASH_REMATCH[1]}"
-        export TRIM_PKGVAR="/var/lib/${BASH_REMATCH[1]}"
-    fi
-fi
 
 # 写入错误日志并退出
 #
@@ -139,11 +143,20 @@ if want_inc and cfg.get("incomplete-dir") and cfg.get("incomplete-dir") != want_
     cfg["incomplete-dir"] = want_inc
     changed = True
 if changed:
+    import os, tempfile
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
     try:
-        with open(path, 'w', encoding='utf-8') as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
-    except Exception:
-        pass
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 PYEOF
     return 0
 }
@@ -183,23 +196,40 @@ def read_secret():
     return None
 
 def write_secret(user, pwd):
+    import tempfile
+    directory = os.path.dirname(secret_path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".rpc-secret-", dir=directory)
     try:
-        with open(secret_path, 'w') as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write("%s:%s" % (user, pwd))
-        os.chmod(secret_path, 0o600)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
         try:
-            os.chown(secret_path, int(uid), int(gid))
-        except Exception:
+            os.chown(tmp, int(uid), int(gid))
+        except OSError:
+            # 非 root 运行时无法 chown；文件仍由当前应用用户拥有。
             pass
-    except Exception:
-        pass
+        os.replace(tmp, secret_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 def save_cfg(cfg):
+    import tempfile
+    directory = os.path.dirname(config_path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
     try:
-        with open(config_path, 'w', encoding='utf-8') as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
-    except Exception:
-        pass
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config_path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 cfg = load_cfg()
 if not cfg:
@@ -276,12 +306,23 @@ if not isinstance(cfg, dict):
 value = cfg.get(KEY)
 if value is None or not str(value).strip():
     cfg[KEY] = "::"
+    import os, tempfile
+    directory = os.path.dirname(config_path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
     try:
-        with open(config_path, 'w', encoding='utf-8') as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config_path)
     except Exception as e:
-        sys.stderr.write("无法写入配置文件 %s: %s\n" % (config_path, e))
-        sys.exit(0)
+        sys.stderr.write("无法原子写入配置文件 %s: %s\n" % (config_path, e))
+        sys.exit(1)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     log("已将 %s 归一化为 ::（通配监听），IPv6 地址变更后无需重启应用" % KEY)
 elif str(value).strip() != "::":
     log("提示：%s = %s 为固定地址，IPv6 地址变更后 daemon 不会自动重绑，可能需要停止后重新启动应用" % (KEY, value))
@@ -309,11 +350,13 @@ start_manager() {
     fi
 
     if [ -f "$MANAGER_PID_FILE" ]; then
-        local MPID=$(cat "$MANAGER_PID_FILE")
-        if kill -0 "$MPID" 2>/dev/null; then
+        local MPID
+        MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
+        if pid_is_our_manager "$MPID"; then
             echo "seedark is already running (PID: $MPID)"
             return 0
         fi
+        # PID 可能已被系统复用；身份不匹配时只清理陈旧 PID 文件，不触碰该进程。
         rm -f "$MANAGER_PID_FILE"
     fi
 
@@ -373,16 +416,17 @@ start_manager() {
 
 stop_manager() {
     if [ -f "$MANAGER_PID_FILE" ]; then
-        local MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
-        if kill -0 "$MPID" 2>/dev/null; then
+        local MPID
+        MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
+        if pid_is_our_manager "$MPID"; then
             kill "$MPID" 2>/dev/null || true
             for i in $(seq 1 10); do
-                if ! kill -0 "$MPID" 2>/dev/null; then
+                if ! pid_is_our_manager "$MPID"; then
                     break
                 fi
                 sleep 0.3
             done
-            if kill -0 "$MPID" 2>/dev/null; then
+            if pid_is_our_manager "$MPID"; then
                 kill -9 "$MPID" 2>/dev/null || true
             fi
         fi
@@ -394,6 +438,14 @@ stop_manager() {
     pkill -f "${BIN_DIR}/trpanel" 2>/dev/null || true
     pkill -f "${BIN_DIR}/transmission-manager" 2>/dev/null || true
     echo "seedark stopped"
+}
+
+# SeedArk PID 同样可能被系统复用，必须核对命令行中的本应用二进制路径。
+pid_is_our_manager() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    ps -p "$pid" >/dev/null 2>&1 || return 1
+    ps -o args= -p "$pid" 2>/dev/null | grep -Fq -- "$MANAGER_BIN"
 }
 
 # ---------------------------------------------------------------------------
@@ -419,9 +471,9 @@ check_port_available() {
     # ss 优先（fnOS 自带），没有就用 netstat 兜底
     local in_use=0
     if command -v ss >/dev/null 2>&1; then
-        ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
+        ss -ltnu 2>/dev/null | awk '{print $5}' | grep -qE "[:.]${port}$" && in_use=1
     elif command -v netstat >/dev/null 2>&1; then
-        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
+        netstat -ltnu 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
     fi
 
     if [ "$in_use" -eq 1 ]; then
@@ -452,6 +504,19 @@ start() {
     normalize_ports
     read_transmission_port
     if ! check_port_available "$WEBUI_PORT" "RPC"; then
+        return 1
+    fi
+    # peer-port 同时承载 TCP 入站与 UDP/uTP；检查两种协议以避免漏报冲突。
+    PEER_PORT=$(python3 - "$CONFIG_DIR" << 'PYEOF' 2>/dev/null
+import json, sys
+try:
+    value = int(json.load(open(sys.argv[1], encoding="utf-8")).get("peer-port", 51414))
+    print(value if 1 <= value <= 65535 else 51414)
+except Exception:
+    print(51414)
+PYEOF
+)
+    if ! check_port_available "${PEER_PORT:-51414}" "Peer TCP/UDP"; then
         return 1
     fi
 
@@ -695,8 +760,8 @@ status() {
     if [ "$RUNNING" = true ]; then
         echo "${APP_NAME} 正在运行 (PID: $PID)"
         if [ -f "$MANAGER_PID_FILE" ]; then
-            MPID=$(cat "$MANAGER_PID_FILE")
-            if kill -0 "$MPID" 2>/dev/null; then
+            MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
+            if pid_is_our_manager "$MPID"; then
                 echo "seedark 正在运行 (PID: $MPID)"
             fi
         fi

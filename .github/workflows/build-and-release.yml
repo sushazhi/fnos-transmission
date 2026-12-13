@@ -145,7 +145,7 @@ jobs:
 
           build_daemon() {
             echo "Building musl static daemon (Alpine)..."
-            docker run --rm -v "$PWD:/w" -e VERSION="$TRANSMISSION_VERSION" alpine:latest sh /w/build.sh 2>&1
+            docker run --rm -v "$PWD:/w" -e VERSION="$TRANSMISSION_VERSION" alpine:3.22.2 sh /w/build.sh 2>&1
           }
 
           # 手动强制 -> 总是重建刷新资产；否则 release 已有同名资产 -> 下载复用
@@ -168,19 +168,35 @@ jobs:
             # 这里同样按 tools/gh_mirror.py 的列表轮转，失败再回退本地编译）
             # 镜像列表从 tools/gh_mirror.py 读取（单一事实源，不在这里再写一遍地址）
             MIRRORS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import gh_mirror; print(' '.join(gh_mirror.MIRRORS))")
+            ASSET_DIGEST=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${TRANSMISSION_VERSION}" 2>/dev/null \
+              | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .digest // empty' || true)
             for M in $MIRRORS ""; do
               if [ -s out/transmission-daemon ]; then break; fi
               if curl -fsSL --retry 2 --connect-timeout 15 -o out/transmission-daemon "${M}${BASE}/${ASSET}"; then
                 echo "Daemon reused via ${M:-direct}"
               fi
             done
+            # Release API 提供的 SHA-256 是资产身份依据；没有摘要或不匹配时拒绝复用并本地重编。
+            if [ -s out/transmission-daemon ]; then
+              if [ -z "$ASSET_DIGEST" ]; then
+                echo "Release asset has no SHA-256 digest; refusing reuse"
+                rm -f out/transmission-daemon
+              else
+                EXPECTED_SHA="${ASSET_DIGEST#sha256:}"
+                ACTUAL_SHA=$(sha256sum out/transmission-daemon | awk '{print $1}')
+                if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+                  echo "Release asset SHA-256 mismatch; refusing reuse"
+                  rm -f out/transmission-daemon
+                fi
+              fi
+            fi
             # 校验：镜像返回的错误页也是 200；且 musl 静态产物必须是 static-pie，
             # 放松成「任何 ELF」会把混进来的动态链接产物当成有效 daemon
             if [ -s out/transmission-daemon ] && ! file out/transmission-daemon | grep -q "static-pie"; then
               rm -f out/transmission-daemon
             fi
-            if [ ! -s out/transmission-daemon ] && ! curl -fsSL --retry 3 -o out/transmission-daemon "${BASE}/${ASSET}"; then
-              echo "Download failed, falling back to build"
+            if [ ! -s out/transmission-daemon ]; then
+              echo "Verified release asset unavailable; falling back to local build"
               rm -f out/transmission-daemon
               build_daemon
             elif ! file out/transmission-daemon | grep -q "static-pie"; then
@@ -213,36 +229,44 @@ jobs:
           echo "Project files copied"
 
       - name: Download SeedArk (WebUI manager)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ARCH="${{ matrix.arch }}"
-          # 解析 SeedArk 最新 release
-          TAG=$(curl -s https://api.github.com/repos/sushazhi/SeedArk/releases/latest | sed -n 's/.*"tag_name": "\([^"]*\)".*/\1/p')
+          # 读取 Release API 元数据，并使用 GitHub 为资产提供的 SHA-256 摘要校验下载内容。
+          gh api repos/sushazhi/SeedArk/releases/latest > /tmp/seedark-release.json
+          TAG=$(jq -r '.tag_name // empty' /tmp/seedark-release.json)
           if [ -z "$TAG" ]; then
             echo "ERROR: Failed to resolve SeedArk latest release"
             exit 1
           fi
-          # 资产名与 SeedArk release.yml 一致：seedark-<tag>-linux-<arch>.tar.gz（tag 含 v 前缀）
           ASSET="seedark-${TAG}-linux-${ARCH}.tar.gz"
+          ASSET_DIGEST=$(jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .digest // empty' /tmp/seedark-release.json)
+          if [ -z "$ASSET_DIGEST" ]; then
+            echo "ERROR: Release asset $ASSET has no SHA-256 digest; refusing unverified binary"
+            exit 1
+          fi
+          EXPECTED_SHA="${ASSET_DIGEST#sha256:}"
           echo "Downloading ${ASSET}..."
-          # SeedArk 产物同样走加速源轮转：直连 GitHub release 资源经常握手成功但 0 字节
           : > /tmp/seedark.tar.gz
           MIRRORS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import gh_mirror; print(' '.join(gh_mirror.MIRRORS))")
           for M in $MIRRORS ""; do
+            if [ -s /tmp/seedark.tar.gz ]; then break; fi
             if curl -fsSL --retry 2 --connect-timeout 15 -o /tmp/seedark.tar.gz "${M}https://github.com/sushazhi/SeedArk/releases/download/${TAG}/${ASSET}"; then
               echo "SeedArk tarball via ${M:-direct}"
-              break
             fi
           done
           if [ ! -s /tmp/seedark.tar.gz ]; then
             echo "ERROR: Failed to download ${ASSET}"
-            echo "SeedArk release ${TAG} 现有资产："
-            curl -s https://api.github.com/repos/sushazhi/SeedArk/releases/latest | sed -n 's/.*"name": "\([^"]*\.tar\.gz\)".*/  \1/p'
-            echo "提示：trpanel 时期的旧资产（trpanel-*）与 SA_* 环境变量不兼容，需推送新的 SeedArk tag 重新发布"
+            exit 1
+          fi
+          ACTUAL_SHA=$(sha256sum /tmp/seedark.tar.gz | awk '{print $1}')
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: SeedArk SHA-256 mismatch"
             exit 1
           fi
           mkdir -p /tmp/seedark-extract
           tar -xzf /tmp/seedark.tar.gz -C /tmp/seedark-extract
-          # 定位 seedark 可执行文件并命名为 seedark（与本地 build.py / cmd 脚本一致）
           SEEDARK_BIN=$(find /tmp/seedark-extract -type f -name "seedark" | head -1)
           if [ -z "$SEEDARK_BIN" ] || [ ! -s "$SEEDARK_BIN" ]; then
             echo "ERROR: seedark binary not found in ${ASSET}"
@@ -250,8 +274,7 @@ jobs:
           fi
           cp "$SEEDARK_BIN" app/bin/seedark
           chmod +x app/bin/seedark
-          echo "SeedArk ${TAG} extracted to seedark"
-
+          echo "SeedArk ${TAG} extracted and SHA-256 verified"
 
       - name: Verify binaries
         run: |
