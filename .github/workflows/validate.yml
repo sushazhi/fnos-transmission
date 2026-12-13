@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: validate-\${{ github.ref }}
+  group: validate-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -58,6 +58,22 @@ jobs:
 
       - name: Validate workflow YAML syntax
         run: ruby -e 'require "yaml"; YAML.load_file(".github/workflows/build-and-release.yml"); YAML.load_file(".github/workflows/check-upstream.yml"); YAML.load_file(".github/workflows/validate.yml"); puts "Workflow YAML syntax OK"'
+
+      - name: Test listening-port parsing
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=$(printf '%s\\n' \
+            'tcp LISTEN 0 128 0.0.0.0:51414 0.0.0.0:*' \
+            'udp UNCONN 0 0 [::]:51415 [::]:*')
+          if ! printf '%s\\n' "$fixture" | awk '{print $5}' | grep -qE '[:.]51414; then
+            echo "IPv4 TCP local-port parsing failed"
+            exit 1
+          fi
+          if ! printf '%s\\n' "$fixture" | awk '{print $5}' | grep -qE '[:.]51415; then
+            echo "IPv6 UDP local-port parsing failed"
+            exit 1
+          fi
 
       - name: Check patch whitespace
         run: git diff --check
