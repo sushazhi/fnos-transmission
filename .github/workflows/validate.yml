@@ -63,14 +63,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          fixture=$(printf '%s\\n' \
-            'tcp LISTEN 0 128 0.0.0.0:51414 0.0.0.0:*' \
-            'udp UNCONN 0 0 [::]:51415 [::]:*')
-          if ! printf '%s\\n' "$fixture" | awk '{print $5}' | grep -qE '[:.]51414; then
+          fixture=$(cat <<'EOF'
+          tcp LISTEN 0 128 0.0.0.0:51414 0.0.0.0:*
+          udp UNCONN 0 0 [::]:51415 [::]:*
+          EOF
+          )
+          if ! printf '%s\\n' "$fixture" | awk '{print $5}' | grep -Fq ':51414'; then
             echo "IPv4 TCP local-port parsing failed"
             exit 1
           fi
-          if ! printf '%s\\n' "$fixture" | awk '{print $5}' | grep -qE '[:.]51415; then
+          if ! printf '%s\\n' "$fixture" | awk '{print $5}' | grep -Fq ':51415'; then
             echo "IPv6 UDP local-port parsing failed"
             exit 1
           fi
