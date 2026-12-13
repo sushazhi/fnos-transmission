@@ -168,8 +168,8 @@ jobs:
             # 这里同样按 tools/gh_mirror.py 的列表轮转，失败再回退本地编译）
             # 镜像列表从 tools/gh_mirror.py 读取（单一事实源，不在这里再写一遍地址）
             MIRRORS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import gh_mirror; print(' '.join(gh_mirror.MIRRORS))")
-            ASSET_DIGEST=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${TRANSMISSION_VERSION}" \
-              --jq ".assets[] | select(.name == \\\"${ASSET}\\\") | .digest" 2>/dev/null || true)
+            ASSET_DIGEST=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${TRANSMISSION_VERSION}" 2>/dev/null \
+              | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .digest // empty' || true)
             for M in $MIRRORS ""; do
               if [ -s out/transmission-daemon ]; then break; fi
               if curl -fsSL --retry 2 --connect-timeout 15 -o out/transmission-daemon "${M}${BASE}/${ASSET}"; then
@@ -195,8 +195,8 @@ jobs:
             if [ -s out/transmission-daemon ] && ! file out/transmission-daemon | grep -q "static-pie"; then
               rm -f out/transmission-daemon
             fi
-            if [ ! -s out/transmission-daemon ] && ! curl -fsSL --retry 3 -o out/transmission-daemon "${BASE}/${ASSET}"; then
-              echo "Download failed, falling back to build"
+            if [ ! -s out/transmission-daemon ]; then
+              echo "Verified release asset unavailable; falling back to local build"
               rm -f out/transmission-daemon
               build_daemon
             elif ! file out/transmission-daemon | grep -q "static-pie"; then
