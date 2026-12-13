@@ -149,7 +149,7 @@ if changed:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
-            f.write("\\n")
+            f.write("\n")
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
@@ -222,7 +222,7 @@ def save_cfg(cfg):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
-            f.write("\\n")
+            f.write("\n")
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
@@ -306,12 +306,23 @@ if not isinstance(cfg, dict):
 value = cfg.get(KEY)
 if value is None or not str(value).strip():
     cfg[KEY] = "::"
+    import os, tempfile
+    directory = os.path.dirname(config_path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
     try:
-        with open(config_path, 'w', encoding='utf-8') as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config_path)
     except Exception as e:
-        sys.stderr.write("无法写入配置文件 %s: %s\n" % (config_path, e))
-        sys.exit(0)
+        sys.stderr.write("无法原子写入配置文件 %s: %s\n" % (config_path, e))
+        sys.exit(1)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     log("已将 %s 归一化为 ::（通配监听），IPv6 地址变更后无需重启应用" % KEY)
 elif str(value).strip() != "::":
     log("提示：%s = %s 为固定地址，IPv6 地址变更后 daemon 不会自动重绑，可能需要停止后重新启动应用" % (KEY, value))
@@ -460,7 +471,7 @@ check_port_available() {
     # ss 优先（fnOS 自带），没有就用 netstat 兜底
     local in_use=0
     if command -v ss >/dev/null 2>&1; then
-        ss -ltnu 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
+        ss -ltnu 2>/dev/null | awk '{print $5}' | grep -qE "[:.]${port}$" && in_use=1
     elif command -v netstat >/dev/null 2>&1; then
         netstat -ltnu 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${port}$" && in_use=1
     fi
