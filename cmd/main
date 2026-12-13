@@ -143,11 +143,20 @@ if want_inc and cfg.get("incomplete-dir") and cfg.get("incomplete-dir") != want_
     cfg["incomplete-dir"] = want_inc
     changed = True
 if changed:
+    import os, tempfile
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
     try:
-        with open(path, 'w', encoding='utf-8') as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
-    except Exception:
-        pass
+            f.write("\\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 PYEOF
     return 0
 }
