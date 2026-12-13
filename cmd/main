@@ -3,6 +3,19 @@
 
 APP_NAME="transmission-daemon"
 
+# 先初始化环境变量，再计算所有派生路径；兼容手工调用和不完整的 fnOS 环境。
+APP_ID="${TRIM_APPNAME:-Transmission-SeedArk}"
+if [ -z "${TRIM_APPDEST:-}" ]; then
+    SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)"
+    if [[ "$SCRIPT_PATH" =~ /var/apps/([^/]+)/cmd ]]; then
+        APP_ID="${BASH_REMATCH[1]}"
+    fi
+    TRIM_APPDEST="/var/apps/${APP_ID}"
+fi
+: "${TRIM_PKGTMP:=/var/tmp/${APP_ID}}"
+: "${TRIM_PKGVAR:=/var/lib/${APP_ID}}"
+export TRIM_APPDEST TRIM_PKGTMP TRIM_PKGVAR
+
 # BIN_DIR 自适应
 #
 # TRIM_APPDEST 的取值在不同调用场景下不一致，实测有两种：
@@ -51,15 +64,6 @@ MCP_PORT="${MCP_PORT:-9094}"
 # daemon RPC 端口（内部值，不暴露给用户；manager 通过 SA_URL 连接此端口）
 WEBUI_PORT="9091"
 
-# 检查环境变量
-if [ -z "$TRIM_APPDEST" ]; then
-    SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)"
-    if [[ "$SCRIPT_PATH" =~ /var/apps/([^/]+)/cmd ]]; then
-        export TRIM_APPDEST="/var/apps/${BASH_REMATCH[1]}"
-        export TRIM_PKGTMP="/var/tmp/${BASH_REMATCH[1]}"
-        export TRIM_PKGVAR="/var/lib/${BASH_REMATCH[1]}"
-    fi
-fi
 
 # 写入错误日志并退出
 #
@@ -309,11 +313,13 @@ start_manager() {
     fi
 
     if [ -f "$MANAGER_PID_FILE" ]; then
-        local MPID=$(cat "$MANAGER_PID_FILE")
-        if kill -0 "$MPID" 2>/dev/null; then
+        local MPID
+        MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
+        if pid_is_our_manager "$MPID"; then
             echo "seedark is already running (PID: $MPID)"
             return 0
         fi
+        # PID 可能已被系统复用；身份不匹配时只清理陈旧 PID 文件，不触碰该进程。
         rm -f "$MANAGER_PID_FILE"
     fi
 
@@ -373,16 +379,17 @@ start_manager() {
 
 stop_manager() {
     if [ -f "$MANAGER_PID_FILE" ]; then
-        local MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
-        if kill -0 "$MPID" 2>/dev/null; then
+        local MPID
+        MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
+        if pid_is_our_manager "$MPID"; then
             kill "$MPID" 2>/dev/null || true
             for i in $(seq 1 10); do
-                if ! kill -0 "$MPID" 2>/dev/null; then
+                if ! pid_is_our_manager "$MPID"; then
                     break
                 fi
                 sleep 0.3
             done
-            if kill -0 "$MPID" 2>/dev/null; then
+            if pid_is_our_manager "$MPID"; then
                 kill -9 "$MPID" 2>/dev/null || true
             fi
         fi
@@ -394,6 +401,14 @@ stop_manager() {
     pkill -f "${BIN_DIR}/trpanel" 2>/dev/null || true
     pkill -f "${BIN_DIR}/transmission-manager" 2>/dev/null || true
     echo "seedark stopped"
+}
+
+# SeedArk PID 同样可能被系统复用，必须核对命令行中的本应用二进制路径。
+pid_is_our_manager() {
+    local pid="$1"
+    [ -n "$pid" ] || return 1
+    ps -p "$pid" >/dev/null 2>&1 || return 1
+    ps -o args= -p "$pid" 2>/dev/null | grep -Fq -- "$MANAGER_BIN"
 }
 
 # ---------------------------------------------------------------------------
@@ -695,8 +710,8 @@ status() {
     if [ "$RUNNING" = true ]; then
         echo "${APP_NAME} 正在运行 (PID: $PID)"
         if [ -f "$MANAGER_PID_FILE" ]; then
-            MPID=$(cat "$MANAGER_PID_FILE")
-            if kill -0 "$MPID" 2>/dev/null; then
+            MPID=$(cat "$MANAGER_PID_FILE" 2>/dev/null)
+            if pid_is_our_manager "$MPID"; then
                 echo "seedark 正在运行 (PID: $MPID)"
             fi
         fi
