@@ -131,10 +131,11 @@ python build.py --list-versions
 
 - 上游版本线高于当前前三段 → 用上游版本 + `-1`（上游 `4.1.5` → `4.1.5-1`，上游 `4.2.0` → `4.2.0-1`）
 - 其余情况（上游没变，或这条线已经发过）→ 前三段不动，修订号 +1（`4.1.4-1` → `4.1.4-2`）
+- **SeedArk 上游有新版本**（Transmission 没变）→ 版本号最后一位 +1（修订号 +1，如 `4.1.5-0` → `4.1.5-1`），`changelog` 写入「同步上游 SeedArk &lt;版本&gt; 更新」，并把 `seedark_version` 更新为新版本
 
 历史五段版本 `4.1.4.1.9` 只有前三段更高的号才越得过去，所以 `4.1.4-x` 更新不到它——这批设备要等上游出新版本后走 `4.1.5-1`（见上一节末尾）。
 
-**应用版本 ≠ 上游版本**：上游版本由脚本写进 `manifest` 的 `upstream_version`，`build.py` 和 CI 靠它拉对应版本的 daemon；手动发版时这个字段要自己补，否则 `build.py` 会退回取应用版本前三段，去拉不存在的 daemon 版本。
+**应用版本 ≠ 上游版本**：上游 Transmission 版本由脚本写进 `manifest` 的 `upstream_version`，`build.py` 和 CI 靠它拉对应版本的 daemon；SeedArk 上游版本记在 `manifest` 的 `seedark_version`，月末检查据此判断 SeedArk 是否有更新。手动发版时这两个字段要自己补，否则 `build.py` 会退回取应用版本前三段，去拉不存在的 daemon 版本。
 
 历史四/五段版本（`4.1.4.1`、`4.1.4.1.9`）只存在于旧包；四段写法 fnpack 1.3.x 不再接受，需要时只能「三段打包 + 打包后回写」（`build.py` 支持，但产物必须 `--nosign`）。
 
@@ -364,11 +365,14 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 ### 月末自动跟进上游
 
 `.github/workflows/check-upstream.yml` 每月**最后一天**（UTC 03:23 = 北京时间 11:23）检查
-[transmission/transmission](https://github.com/transmission/transmission) 有没有新版本：
+[transmission/transmission](https://github.com/transmission/transmission) 与
+[sushazhi/SeedArk](https://github.com/sushazhi/SeedArk) 有没有新版本：
 
 | 上游情况 | 动作 |
 |----------|------|
-| **有新版本** | 改 `manifest`（`version` = `x.y.z-N`、`upstream_version` = 上游版本，`changelog` **只保留最新版本这一条**）与 README 版本标注 → 提交 `main` → 打 tag `v<版本>` → 派发 `build-and-release.yml` 构建并发布 |
+| **Transmission 有新版本** | 改 `manifest`（`version` = `x.y.z-N`、`upstream_version` = 上游版本，`changelog` **只保留最新版本这一条**）与 README 版本标注 → 提交 `main` → 打 tag `v<版本>` → 派发 `build-and-release.yml` 构建并发布 |
+| **仅 SeedArk 有新版本** | `manifest` 的 `version` 最后一位 +1（修订号 +1，如 `4.1.5-0` → `4.1.5-1`）、`seedark_version` = 新版本，`changelog` 写入「同步上游 SeedArk <版本> 更新」→ 提交 `main` → 打 tag → 派发构建并发布 |
+| **两个上游都有新版本** | 版本号按 Transmission 规则确定（上游版本线更高则用该线第一个号，否则修订号 +1），同时更新 `upstream_version`、`seedark_version`，`changelog` 写入两条更新说明 → 提交、打 tag、派发构建 |
 | **无新版本** | 不改任何文件、不提交、不打 tag、不构建，直接跳过 |
 
 版本号规则：`x.y.z-N`，前三段是版本线、N 是修订号（fnOS 先比前三段、相同再比 N）。上游版本线变高时用该线第一个号（上游 `4.1.5` → `4.1.5-1`）；上游没变、或这条线已经发过时修订号 +1（`4.1.4-2` → `4.1.4-3`，手动勾选 `force` 同理）。
@@ -472,7 +476,7 @@ fnos-transmission/
 │   ├── upgrade             # 升级向导
 │   └── uninstall           # 卸载向导
 ├── tools/
-│   ├── check_upstream.py   # 月末检查上游版本并改写 manifest/README（供 CI 调用，可本地复现）
+│   ├── check_upstream.py   # 月末检查 Transmission / SeedArk 上游版本并改写 manifest/README（供 CI 调用，可本地复现）
 │   └── gh_mirror.py        # 构建期 GitHub 下载实现（加速源地址表、分片并发下载、完整性校验）
 ├── .github/workflows/
 │   ├── build-and-release.yml  # 双架构构建 + 发布（tag / 手动触发）

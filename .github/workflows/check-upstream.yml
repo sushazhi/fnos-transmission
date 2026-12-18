@@ -1,9 +1,12 @@
 name: 月末检查上游并发布
 
-# 每月最后一天检查上游 transmission/transmission 有没有新版本：
-#   有更新 -> 改 manifest（version + changelog）与 README 版本标注 -> 提交 main
+# 每月最后一天检查上游 transmission/transmission 与 sushazhi/SeedArk 有没有新版本：
+#   有更新 -> 改 manifest（version + changelog + 上游版本记录）与 README 版本标注 -> 提交 main
 #             -> 打 tag -> 派发 build-and-release.yml 构建并发布新版本
 #   无更新 -> 不改文件、不提交、不构建，直接跳过（不重复发版）
+#
+# SeedArk 有更新（Transmission 无变化）时：应用版本号最后一位 +1（修订号 +1），
+# changelog 写入「同步上游 SeedArk <版本> 更新」，并把 seedark_version 记为最新版本。
 #
 # ── 为什么「每月最后一天」写成 28-31 + 运行时判定，而不是 0 0 L * * ──
 # GitHub Actions 的 cron 来自 POSIX cron 实现，`L`（月末）这类扩展并没有被官方
@@ -86,9 +89,11 @@ jobs:
     outputs:
       update: ${{ steps.check.outputs.update }}
       newer: ${{ steps.check.outputs.newer }}
+      seedark_newer: ${{ steps.check.outputs.seedark_newer }}
       tag: ${{ steps.check.outputs.tag }}
       app_version: ${{ steps.check.outputs.app_version }}
       upstream_version: ${{ steps.check.outputs.upstream_version }}
+      seedark_version: ${{ steps.check.outputs.seedark_version }}
       applied: ${{ steps.check.outputs.applied }}
 
     steps:
@@ -140,6 +145,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE: ${{ inputs.force }}
           UPSTREAM_VERSION: ${{ inputs.upstream_version }}
+        # 同时检查 Transmission 与 SeedArk 两个上游；任一上游取不到版本都会判为检查失败。
         run: |
           set -euo pipefail
           args=(--apply)
@@ -160,6 +166,9 @@ jobs:
         env:
           APP_VERSION: ${{ steps.check.outputs.app_version }}
           UPSTREAM_VERSION: ${{ steps.check.outputs.upstream_version }}
+          SEEDARK_VERSION: ${{ steps.check.outputs.seedark_version }}
+          TR_NEWER: ${{ steps.check.outputs.newer }}
+          SEEDARK_NEWER: ${{ steps.check.outputs.seedark_newer }}
         run: |
           set -euo pipefail
           git config user.name  "github-actions[bot]"
@@ -171,7 +180,16 @@ jobs:
             echo "暂存区无改动（version 已是目标值），跳过提交"
             exit 0
           fi
-          git commit -m "chore(upstream): 跟进上游 transmission v${UPSTREAM_VERSION}，应用版本 ${APP_VERSION}"
+          if [ "${TR_NEWER}" = "true" ] && [ "${SEEDARK_NEWER}" = "true" ]; then
+            COMMIT_MSG="chore(upstream): 跟进上游 transmission v${UPSTREAM_VERSION}、SeedArk v${SEEDARK_VERSION}，应用版本 ${APP_VERSION}"
+          elif [ "${TR_NEWER}" = "true" ]; then
+            COMMIT_MSG="chore(upstream): 跟进上游 transmission v${UPSTREAM_VERSION}，应用版本 ${APP_VERSION}"
+          elif [ "${SEEDARK_NEWER}" = "true" ]; then
+            COMMIT_MSG="chore(upstream): 同步上游 SeedArk v${SEEDARK_VERSION}，应用版本 ${APP_VERSION}"
+          else
+            COMMIT_MSG="chore(upstream): 重打包应用版本 ${APP_VERSION}（force）"
+          fi
+          git commit -m "${COMMIT_MSG}"
 
           # 显式写成 refs/heads/main：不依赖本地 HEAD 是否处于分支上。
           # 重试是必要的：concurrency group 只挡住本 workflow 自己的并发，挡不住人工
@@ -287,7 +305,9 @@ jobs:
           IS_LAST_DAY: ${{ steps.lastday.outputs.is_last_day }}
           UPDATE: ${{ steps.check.outputs.update }}
           NEWER: ${{ steps.check.outputs.newer }}
+          SEEDARK_NEWER: ${{ steps.check.outputs.seedark_newer }}
           UPSTREAM_VERSION: ${{ steps.check.outputs.upstream_version }}
+          SEEDARK_VERSION: ${{ steps.check.outputs.seedark_version }}
           APP_VERSION: ${{ steps.check.outputs.app_version }}
           TAG: ${{ steps.check.outputs.tag }}
           REASON: ${{ steps.check.outputs.reason }}
@@ -301,9 +321,10 @@ jobs:
               echo "| 项 | 值 |"
               echo "| --- | --- |"
               echo "| 触发方式 | \`${EVENT_NAME}\` |"
-              echo "| 上游有更新 | \`${NEWER:-n/a}\` |"
+              echo "| 上游有更新 | \`${NEWER:-n/a}\`（Transmission） / \`${SEEDARK_NEWER:-n/a}\`（SeedArk） |"
               echo "| 需要构建 | \`${UPDATE:-n/a}\` |"
-              echo "| 上游版本 | \`${UPSTREAM_VERSION:-n/a}\` |"
+              echo "| Transmission 版本 | \`${UPSTREAM_VERSION:-n/a}\` |"
+              echo "| SeedArk 版本 | \`${SEEDARK_VERSION:-n/a}\` |"
               echo "| 应用版本 | \`${APP_VERSION:-n/a}\` |"
               echo "| 发布 tag | \`${TAG:-n/a}\` |"
               echo

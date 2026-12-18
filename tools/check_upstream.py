@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检查上游 transmission/transmission 是否有新版本，有则把 manifest 改到位。
+"""检查上游 transmission/transmission 与 sushazhi/SeedArk 是否有新版本，有则把 manifest 改到位。
 
 为什么需要这个脚本
 ------------------
@@ -8,7 +8,8 @@ releases/download/v<版本> 取源码，在 Alpine 容器里 musl 全静态编�
 所以「升级上游」在本仓库里等价于「改几个数字」，而不是「合并上游 diff」。改动点少，
 但互相关联，漏掉任何一处都会留下不一致的产物：
 
-  1. manifest  version          —— x.y.z（三段递增的发布号）；上游版本单独记在 upstream_version
+  1. manifest  version          —— x.y.z-N（前三段是版本线，N 是修订号）；Transmission
+                                  上游版本记在 upstream_version，SeedArk 版本记在 seedark_version
   2. manifest  changelog        —— 版本说明（同时是 Release notes 的来源）；
                                   **只保留最新版本那一条**，旧版本条目每次都会被丢掉
   3. README.md 徽章             —— badge/Transmission-x.y.z-blue
@@ -25,6 +26,8 @@ releases/download/v<版本> 取源码，在 Alpine 容器里 musl 全静态编�
     上游没变但要重打包（--force）    ->  4.1.5-2（修订号 +1）
     上游发布 4.1.5                  ->  4.1.5-2（该版本线已被占用，修订号 +1）
     上游跳到 4.2.0                  ->  4.2.0-1（前三段更大，直接用）
+    仅 SeedArk 有新版本             ->  版本号最后一位 +1（4.1.5-0 -> 4.1.5-1），
+                                        changelog 写「同步上游 SeedArk <版本> 更新」
 
     为什么用 `x.y.z-N`：fnOS 实测把 -N 当第 4 段比较（先比前三段数值，相同再比 N，
     N 默认 0），所以 4.1.5-2 > 4.1.5-1 成立；而四段写法（4.1.4.1）会被 fnpack 1.3.x
@@ -57,6 +60,10 @@ README_PATH = os.path.join(PROJECT_DIR, "README.md")
 UPSTREAM_REPO = "transmission/transmission"
 RELEASES_LATEST_API = "https://api.github.com/repos/%s/releases/latest" % UPSTREAM_REPO
 TAGS_API = "https://api.github.com/repos/%s/tags?per_page=100" % UPSTREAM_REPO
+
+SEEDARK_REPO = "sushazhi/SeedArk"
+SEEDARK_RELEASES_LATEST_API = "https://api.github.com/repos/%s/releases/latest" % SEEDARK_REPO
+SEEDARK_TAGS_API = "https://api.github.com/repos/%s/tags?per_page=100" % SEEDARK_REPO
 
 # 上游 tag 形态：4.1.3 / v4.1.3。带后缀的（4.1.4-beta.1）一律不认 ——
 # 自动流水线只跟正式版本，预发布要不要跟由人决定。
@@ -157,6 +164,36 @@ def upstream_versions(token):
     return set(v for v in vs if v)
 
 
+def seedark_latest(token):
+    """取 SeedArk 上游最新正式版本号（tag 形如 v0.1.5）。
+
+    与 Transmission 同一套来源优先级：releases/latest 是权威来源（构建 workflow 也是
+    从 SeedArk 最新 release 下载二进制），tags 只作兜底。
+    """
+    errors = []
+    try:
+        rel = api_get(SEEDARK_RELEASES_LATEST_API, token)
+        v = parse_ver(rel.get("tag_name", ""))
+        if v:
+            return v
+        errors.append("SeedArk releases/latest 的 tag_name 不是正式版本号: %r"
+                      % rel.get("tag_name"))
+    except Exception as e:
+        errors.append("SeedArk releases/latest 读取失败: %s" % e)
+
+    try:
+        tags = api_get(SEEDARK_TAGS_API, token)
+        vs = [parse_ver(t.get("name", "")) for t in tags]
+        vs = [v for v in vs if v]
+        if vs:
+            return max(vs)
+        errors.append("SeedArk tags 里没有正式版本号")
+    except Exception as e:
+        errors.append("SeedArk tags 读取失败: %s" % e)
+
+    raise RuntimeError("; ".join(errors))
+
+
 def read_text(path):
     # newline="" 不做行尾转换，原样读进来；配合 write_text 可以保证
     # 「只改内容、不动行尾」，不会因为脚本在 Windows 上跑而把 LF 变成 CRLF。
@@ -198,6 +235,16 @@ def manifest_upstream(text):
     构建 workflow 拉 daemon 源码时用它（而不是从应用版本硬拆）。
     """
     m = re.search(r"(?m)^upstream_version\s*=\s*(\S+)\s*$", text)
+    return m.group(1) if m else None
+
+
+def manifest_seedark(text):
+    """读 manifest 的 seedark_version；没有该字段时返回 None。
+
+    记录当前发布所对应的 SeedArk 上游版本（如 0.1.5），月末检查据此判断
+    SeedArk 有没有新版本；有更新时写回新版本并递增应用版本修订号。
+    """
+    m = re.search(r"(?m)^seedark_version\s*=\s*(\S+)\s*$", text)
     return m.group(1) if m else None
 
 
@@ -281,20 +328,28 @@ def split_changelog(value):
     return head, entries
 
 
-def make_changelog_entry(app_version, upstream_version, is_new_upstream):
+def make_changelog_entry(app_version, upstream_version, is_new_upstream,
+                         seedark_version=None, is_new_seedark=False):
+    items = []
     if is_new_upstream:
-        items = [
+        items.append(
             "Transmission 上游升级到 %s：transmission-daemon 于 Alpine 容器内 musl 全静态"
-            "编译，CI 自动重建 arm64/amd64 双架构" % upstream_version,
-            "WebUI 面板（SeedArk）在构建时自动取最新 release，无需改 manifest",
-            "本条目由 GitHub Actions 月末检查上游后自动生成",
-        ]
+            "编译，CI 自动重建 arm64/amd64 双架构" % upstream_version)
+    if is_new_seedark:
+        items.append("同步上游 SeedArk %s 更新" % seedark_version)
+    if is_new_upstream and not is_new_seedark:
+        if seedark_version:
+            items.append("WebUI 面板（SeedArk）构建时自动取最新 release（当前 %s）"
+                         % seedark_version)
+        else:
+            items.append("WebUI 面板（SeedArk）在构建时自动取最新 release")
+    if is_new_upstream or is_new_seedark:
+        items.append("本条目由 GitHub Actions 月末检查上游后自动生成")
     else:
-        items = [
-            "按当前上游 %s 重新打包发布（发布号 +1），daemon 与面板沿用同一上游版本"
-            % upstream_version,
-            "本条目由 GitHub Actions 手动强制触发（--force）",
-        ]
+        items.append(
+            "按当前上游 %s 重新打包发布（修订号 +1），daemon 与面板沿用同一上游版本"
+            % upstream_version)
+        items.append("本条目由 GitHub Actions 手动强制触发（--force）")
     body = "".join("<br>%d. %s" % (i, t) for i, t in enumerate(items, 1))
     return "<br>v%s:%s" % (app_version, body)
 
@@ -313,7 +368,8 @@ def join_changelog(head, entries):
     return head + body
 
 
-def bump_manifest(text, app_version, upstream_version, is_new_upstream):
+def bump_manifest(text, app_version, upstream_version, is_new_upstream,
+                  seedark_version=None, is_new_seedark=False):
     cur = manifest_version(text)
 
     # 末尾的 \r 不算值的一部分：CRLF 检出时 (?m)$ 匹配在 \n 前，而 `.` 会吃掉 \r，
@@ -335,6 +391,8 @@ def bump_manifest(text, app_version, upstream_version, is_new_upstream):
         # 历史上累加出来的旧条目不该继续留在包里（应用中心的更新说明只讲最新版本）。
         # 解析不出条目时保持原值不动，不做没有依据的删改。
         text = upsert_manifest_key(text, "upstream_version", upstream_version)
+        if seedark_version:
+            text = upsert_manifest_key(text, "seedark_version", seedark_version)
         if len(entries) <= 1:
             log("  manifest: version 已是 %s，changelog 保持不变" % app_version)
             return text, False
@@ -343,16 +401,21 @@ def bump_manifest(text, app_version, upstream_version, is_new_upstream):
             % (app_version, len(entries)))
         return text, True
 
-    entry = make_changelog_entry(app_version, upstream_version, is_new_upstream)
+    entry = make_changelog_entry(app_version, upstream_version, is_new_upstream,
+                                 seedark_version=seedark_version,
+                                 is_new_seedark=is_new_seedark)
     # 只保留最新版本：本次这一条放在最前，manifest 里原有的旧版本条目全部丢弃。
     # 不累加 —— 否则 changelog 会随每次发版单调变长，而它同时是 Release notes 的来源。
     value = join_changelog(head, [entry])
 
     text = set_manifest_key(text, "version", app_version)
     text = upsert_manifest_key(text, "upstream_version", upstream_version)
+    if seedark_version:
+        text = upsert_manifest_key(text, "seedark_version", seedark_version)
     text = set_manifest_key(text, "changelog", value)
-    log("  manifest: version %s -> %s（上游 %s），changelog 只保留最新条目（丢弃旧条目 %d 条）"
-        % (cur, app_version, upstream_version, len(entries)))
+    log("  manifest: version %s -> %s（Transmission %s，SeedArk %s），"
+        "changelog 只保留最新条目（丢弃旧条目 %d 条）"
+        % (cur, app_version, upstream_version, seedark_version or "-", len(entries)))
     return text, True
 
 
@@ -429,10 +492,22 @@ def main():
         cur_up = cur_base
         log(" 注意：manifest 缺少 upstream_version 字段，暂按应用版本 %s 当上游版本" % cur_app_s)
 
+    sk_recorded = manifest_seedark(manifest_text)
+    if sk_recorded:
+        cur_sk = parse_ver(sk_recorded)
+        if not cur_sk:
+            raise SystemExit(
+                "ERROR: manifest 的 seedark_version=%r 不是合法版本号（期望 x.y.z）"
+                % sk_recorded)
+    else:
+        cur_sk = None
+
     log("=" * 56)
     log(" 上游版本检查 - Transmission for fnOS")
-    log(" 上游仓库  : %s" % UPSTREAM_REPO)
-    log(" 当前版本  : %s（上游 %s）" % (cur_app_s, ver_str(cur_up)))
+    log(" 上游仓库  : %s / %s" % (UPSTREAM_REPO, SEEDARK_REPO))
+    log(" 当前版本  : %s（Transmission %s，SeedArk %s）"
+        % (cur_app_s, ver_str(cur_up),
+           ver_str(cur_sk) if cur_sk else "未记录"))
     log("=" * 56)
 
     if want:
@@ -456,46 +531,78 @@ def main():
                 "       上游最近版本: %s\n"
                 "       注意：即使 tag 存在，也需该版本已发布 Release（构建要从 Release 下载源码包）。"
                 % (ver_str(wv), UPSTREAM_REPO, near))
-        latest = wv
+        latest_tr = wv
     else:
         try:
-            latest = upstream_latest(token)
+            latest_tr = upstream_latest(token)
         except Exception as e:
             # 取不到上游版本 = 「这次检查失败」，绝不能当成「无更新」静默跳过。
             raise SystemExit("ERROR: 无法确定上游最新版本，本次检查失败: %s" % e)
-    log(" 上游最新  : %s" % ver_str(latest))
 
-    if latest < cur_up:
-        log(" 注意：上游最新 %s 低于 manifest 里的上游版本 %s，按「无更新」处理（不降级）"
-            % (ver_str(latest), ver_str(cur_up)))
+    try:
+        latest_sk = seedark_latest(token)
+    except Exception as e:
+        # 同理：SeedArk 查询失败不能当成「无更新」，否则会静默漏掉一次同步。
+        raise SystemExit("ERROR: 无法确定 SeedArk 上游最新版本，本次检查失败: %s" % e)
 
-    newer = latest > cur_up
-    update = newer or force
+    log(" 上游最新  : Transmission %s / SeedArk %s"
+        % (ver_str(latest_tr), ver_str(latest_sk)))
+
+    if latest_tr < cur_up:
+        log(" 注意：Transmission 上游最新 %s 低于 manifest 里的上游版本 %s，按「无更新」处理（不降级）"
+            % (ver_str(latest_tr), ver_str(cur_up)))
+
+    newer = latest_tr > cur_up
+    if cur_sk is None:
+        seedark_newer = False
+        log(" 注意：manifest 缺少 seedark_version 字段，本次不判定 SeedArk 更新"
+            "（如有发布将补记为 %s）" % ver_str(latest_sk))
+    else:
+        if latest_sk < cur_sk:
+            log(" 注意：SeedArk 上游最新 %s 低于 manifest 里的 seedark_version %s，按「无更新」处理（不降级）"
+                % (ver_str(latest_sk), ver_str(cur_sk)))
+        seedark_newer = latest_sk > cur_sk
+
+    has_update = newer or seedark_newer
+    update = has_update or force
 
     # 应用版本必须严格大于已发布版本（fnOS 实测：先比前三段，相同再比 -N）：
-    #   上游新版本的前三段更大 -> 用上游版本 + 修订 1（4.1.6-1）
-    #   否则（上游没变 / 上游版本线已被当前基线占用）-> 修订号 +1（4.1.5-2）
+    #   Transmission 上游新版本的前三段更大 -> 用上游版本 + 修订 1（4.1.6-1）
+    #   Transmission 上游没变 / 版本线已被当前基线占用 -> 修订号 +1（4.1.5-2）
+    #   SeedArk 上游有新版本 -> 版本号最后一位 +1（4.1.5-0 -> 4.1.5-1）
     if newer:
-        if latest > cur_base:
-            app_version = "%s-1" % ver_str(latest)
+        if latest_tr > cur_base:
+            app_version = "%s-1" % ver_str(latest_tr)
         else:
             app_version = "%s-%d" % (ver_str(cur_base), cur_rev + 1)
-    elif force:
+    elif seedark_newer or force:
         app_version = "%s-%d" % (ver_str(cur_base), cur_rev + 1)
     else:
         app_version = cur_app_s
     tag = "v%s" % app_version
 
-    if newer:
-        reason = "上游有新版本 %s -> %s" % (ver_str(cur_up), ver_str(latest))
-    elif force:
-        reason = "上游无新版本，--force 按当前上游 %s 重打一次" % ver_str(cur_up)
-    else:
-        reason = "上游无新版本（仍为 %s），跳过" % ver_str(latest)
+    target_tr = ver_str(latest_tr if newer else cur_up)
+    target_sk = (ver_str(latest_sk) if (seedark_newer or cur_sk is None)
+                 else ver_str(cur_sk))
 
-    log(" 判定      : %s" % ("有新版本" if newer else "已是最新"))
-    log(" 目标      : 上游 v%s -> 应用版本 %s（tag %s）"
-        % (ver_str(latest if newer else cur_up), app_version, tag))
+    if newer and seedark_newer:
+        reason = ("上游有新版本：Transmission %s -> %s，SeedArk %s -> %s"
+                  % (ver_str(cur_up), ver_str(latest_tr),
+                     ver_str(cur_sk), ver_str(latest_sk)))
+    elif newer:
+        reason = "上游有新版本 %s -> %s（Transmission）" % (ver_str(cur_up), ver_str(latest_tr))
+    elif seedark_newer:
+        reason = "上游有新版本 %s -> %s（SeedArk）" % (ver_str(cur_sk), ver_str(latest_sk))
+    elif force:
+        reason = ("上游无新版本，--force 按当前上游 Transmission %s、SeedArk %s 重打一次"
+                  % (ver_str(cur_up), target_sk))
+    else:
+        reason = ("上游无新版本（Transmission 仍为 %s，SeedArk 仍为 %s），跳过"
+                  % (ver_str(latest_tr), target_sk))
+
+    log(" 判定      : %s" % ("有更新" if has_update else "已是最新"))
+    log(" 目标      : Transmission v%s / SeedArk v%s -> 应用版本 %s（tag %s）"
+        % (target_tr, target_sk, app_version, tag))
     log(" 说明      : %s" % reason)
 
     # update = 「上游确实有更新（或 --force）」，无论哪种模式都如实反映事实。
@@ -508,8 +615,11 @@ def main():
         "update": "true" if update else "false",
         "applied": "true" if applied else "false",
         "newer": "true" if newer else "false",
-        "upstream_version": ver_str(latest if newer else cur_up),
+        "seedark_newer": "true" if seedark_newer else "false",
+        "upstream_version": target_tr,
         "current_upstream_version": ver_str(cur_up),
+        "seedark_version": target_sk,
+        "current_seedark_version": ver_str(cur_sk) if cur_sk else "",
         "app_version": app_version,
         "tag": tag,
         "reason": reason,
@@ -528,17 +638,17 @@ def main():
     log("")
     log("[1/4] 改 manifest（version + changelog）...")
     new_manifest, changed = bump_manifest(
-        manifest_text, app_version, ver_str(latest if newer else cur_up), newer)
+        manifest_text, app_version, target_tr, newer,
+        seedark_version=target_sk, is_new_seedark=seedark_newer)
 
     log("[2/4] 同步 README 的版本标注 ...")
     # 无论这次是不是新上游都对齐一遍：rewrite_readme 只把标注改成「目标上游版本」，
     # 已经是目标值时结果与原文逐字节相同、不会触发写入。
     # 这样即使上一次运行在写 manifest 之后、写 README 之前崩掉（两个文件不一致），
     # 下一次运行也能自愈 —— 只在上游变化时才修，会让 README 永远停在旧版本。
-    target_up = ver_str(latest if newer else cur_up)
-    new_readme = rewrite_readme(readme_text, target_up)
+    new_readme = rewrite_readme(readme_text, target_tr)
     if new_readme == readme_text:
-        log("  README 标注已是 %s，无需改动" % target_up)
+        log("  README 标注已是 %s，无需改动" % target_tr)
 
     log("[3/4] 写文件 ...")
     # 先写 README 再写 manifest：manifest 是「事实来源」，让它的更新最后落地，
@@ -555,8 +665,8 @@ def main():
     log("  manifest version 已确认为 %s" % got)
 
     log("")
-    log(" 完成：上游 v%s，应用版本 %s（tag %s）%s"
-        % (ver_str(latest if newer else cur_up), app_version, tag,
+    log(" 完成：Transmission v%s / SeedArk v%s，应用版本 %s（tag %s）%s"
+        % (target_tr, target_sk, app_version, tag,
            "，manifest 已更新" if changed else "，manifest 版本未变"))
 
 
