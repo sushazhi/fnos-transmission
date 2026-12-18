@@ -31,4 +31,4 @@ desktop_uidir = ui
 desktop_applaunchname = Transmission-SeedArk.Application
 
 # 更新日志
-changelog = 更新日志<br>v4.1.5-0:<br>1. 同步上游transmission 4.1.5版本<br>2. 修复 qBittorrent 添加 HTTP / 磁力链接的状态误判
+changelog = 更新日志<br>v4.1.5-0:<br>1. 同步上游transmission 4.1.5版本<br>2. 修复添加 HTTP / 磁力链接的状态误判
