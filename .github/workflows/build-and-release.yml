@@ -194,16 +194,18 @@ jobs:
                 fi
               fi
             fi
-            # 校验：镜像返回的错误页也是 200；且 musl 静态产物必须是 static-pie，
-            # 放松成「任何 ELF」会把混进来的动态链接产物当成有效 daemon
-            if [ -s out/transmission-daemon ] && ! file out/transmission-daemon | grep -q "static-pie"; then
+            # 校验：镜像返回的错误页也是 200；且 musl 静态产物必须是静态链接，
+            # 放松成「任何 ELF」会把混进来的动态链接产物当成有效 daemon。
+            # 注意 Alpine gcc -static 产出的是 ET_EXEC（file 报 "statically linked"），
+            # 不是 "static-pie linked"；两种都算全静态，不能只认 static-pie。
+            if [ -s out/transmission-daemon ] && ! file out/transmission-daemon | grep -Eq 'statically linked|static-pie linked'; then
               rm -f out/transmission-daemon
             fi
             if [ ! -s out/transmission-daemon ]; then
               echo "Verified release asset unavailable; falling back to local build"
               rm -f out/transmission-daemon
               build_daemon
-            elif ! file out/transmission-daemon | grep -q "static-pie"; then
+            elif ! file out/transmission-daemon | grep -Eq 'statically linked|static-pie linked'; then
               echo "Unexpected binary type, falling back to build"
               rm -f out/transmission-daemon
               build_daemon
