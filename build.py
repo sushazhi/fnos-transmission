@@ -54,6 +54,9 @@ FNPACK_BASE = "https://static2.fnnas.com/fnpack/fnpack"
 FNPACK_VERSION_DEFAULT = "1.3.4"
 TRANSMISSION_RELEASES_URL = "https://api.github.com/repos/transmission/transmission/releases"
 GITHUB_RELEASES_URL = "https://github.com/sushazhi/fnos-transmission/releases/download"
+# 本仓库自己的 release API：musl daemon 资产（含 GitHub 计算的 size/digest）发布在这里，
+# 不能拿上游 transmission/transmission 的 release 元数据来校验（那边是源码/安装包，且 tag 不带 v）
+SELF_RELEASES_API_URL = "https://api.github.com/repos/sushazhi/fnos-transmission/releases"
 
 # SeedArk（Transmission/qBittorrent 管理面板，Go+React 单二进制，原名 trpanel）发布仓库
 SEEDARK_RELEASES_URL = "https://api.github.com/repos/sushazhi/SeedArk/releases/latest"
@@ -459,12 +462,12 @@ def get_daemon_candidates(target_version, arch):
 
 
 def transmission_asset_meta(target_version):
-    """取上游 release 的资产清单 -> {资产名: (size, sha256_hex)}；取不到返回空 dict。
+    """取本仓库 release 的资产清单 -> {资产名: (size, sha256_hex)}；取不到返回空 dict。
 
     走加速源下载时唯一的完整性依据就是 GitHub 给的 digest（与 SeedArk 下载同一套判据）。
     拿不到清单（离线/限流）时返回空，调用方退回「ELF 魔数」这一层校验。
     """
-    url = f"{TRANSMISSION_RELEASES_URL}/tags/v{target_version}"
+    url = f"{SELF_RELEASES_API_URL}/tags/v{target_version}"
     try:
         data = fetch_json(url)
     except Exception as e:
@@ -1028,7 +1031,14 @@ def main():
         if (os.path.exists(cache) and os.path.getsize(cache) > 0 and is_elf(cache)
                 and file_matches(cache, size, sha)):
             shutil.copy2(cache, daemon_target)
-            log(f"  Using cached binary: {name}（已按 release 摘要校验）", "green")
+            # 只有真的拿到 release 摘要/大小时才这么写；API 失败时如实说明只做了魔数校验
+            if sha:
+                verified = "已按 release 摘要校验"
+            elif size:
+                verified = "已按 release 资产大小校验"
+            else:
+                verified = "未取得 release 摘要，仅按 ELF 魔数复用"
+            log(f"  Using cached binary: {name}（{verified}）", "green")
             daemon_done = True
             break
         if os.path.exists(cache):
