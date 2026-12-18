@@ -99,6 +99,9 @@ jobs:
           XEOF
           chmod +x /usr/local/bin/pkgconf-static
           export PKG_CONFIG=/usr/local/bin/pkgconf-static
+          # CMake 4.x 的 FindCURL 静态链接时只记录 libcurl.a、不带 pkg-config 的 Libs.private，
+          # 需把 libcurl 的静态依赖（nghttp2/zstd/c-ares 等）显式追加到链接行末尾
+          CURL_STATIC_LIBS=$(pkgconf --static --libs libcurl)
           cd /tmp
           curl -fsSLo src.tar.xz "https://github.com/transmission/transmission/releases/download/${VERSION}/transmission-${VERSION}.tar.xz"
           tar xf src.tar.xz
@@ -114,6 +117,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_EXE_LINKER_FLAGS=-static \
+            -DCMAKE_CXX_STANDARD_LIBRARIES="${CURL_STATIC_LIBS}" \
             -DCMAKE_FIND_LIBRARY_SUFFIXES=.a \
             -DEVENT2_PREFER_STATIC_LIB=ON \
             -DCURL_USE_STATIC_LIBS=ON \
