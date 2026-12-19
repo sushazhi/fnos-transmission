@@ -428,7 +428,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 ### 公网 IPv6 监听（默认关闭）
 
-为满足 fnOS 应用安全要求，Transmission 默认**不监听公网 IPv6**：
+为满足 fnOS 应用商店上架审核的默认安全要求，Transmission 默认**不监听公网 IPv6**（这也是审核明确要求的默认值）；PT 等确有 IPv6 公网连接/做种需求的用户可在应用设置中主动开启：
 
 | 状态 | `settings.json` 实际值 | 监听行为 |
 |------|------------------------|----------|

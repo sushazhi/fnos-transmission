@@ -105,7 +105,7 @@
       },
       {
         "type": "tips",
-        "helpText": "🛡️ <b>公网 IPv6 监听（默认关闭）：</b>控制 Transmission 是否在所有 IPv6 网卡上开放端口。关闭时 IPv6 仅绑定本机回环地址 ::1 并关闭 LPD，不监听公网 IPv6；IPv4 下载/做种不受影响"
+        "helpText": "🛡️ <b>公网 IPv6 监听（默认关闭）：</b>按 fnOS 应用商店上架审核要求，本应用默认关闭公网 IPv6 监听，避免 51414/TCP、51414/UDP、6771/UDP 端口直接暴露在公网 IPv6。关闭时 IPv6 仅绑定本机回环地址 ::1 并关闭 LPD，不监听公网 IPv6；IPv4 下载/做种不受影响"
       },
       {
         "type": "radio",
@@ -113,12 +113,16 @@
         "label": "公网 IPv6 监听",
         "initValue": "off",
         "options": [
-          { "label": "关闭（默认，推荐）- 不监听公网 IPv6", "value": "off" },
-          { "label": "开启 - 允许公网 IPv6 监听（有安全风险）", "value": "on" }
+          { "label": "关闭（默认，推荐）- 符合商店审核默认安全要求", "value": "off" },
+          { "label": "开启 - 允许公网 IPv6 监听（PT 等需要 IPv6 公网连接时选择，有安全风险）", "value": "on" }
         ],
         "rules": [
           { "required": true, "message": "请选择是否开启公网 IPv6 监听" }
         ]
+      },
+      {
+        "type": "tips",
+        "helpText": "🎯 <b>PT 用户提示：</b>如果 PT 站点或种子依赖 IPv6 公网连接与做种（如 IPv6-only 站点、需要接收 IPv6 入站 Peer 连接），请选择「开启」。默认关闭仅为满足商店审核的默认安全要求，不影响您按需主动开启"
       },
       {
         "type": "tips",
