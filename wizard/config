@@ -102,6 +102,31 @@
       {
         "type": "tips",
         "helpText": "🌐 <b>局域网 RPC 直连：</b>如需从局域网其他设备通过 RPC 连接，请设置 监听地址=0.0.0.0、认证=1，并填写上面的用户名/密码。留空表示保持当前配置"
+      },
+      {
+        "type": "tips",
+        "helpText": "🛡️ <b>公网 IPv6 监听（默认关闭）：</b>控制 Transmission 是否在所有 IPv6 网卡上开放端口。关闭时 IPv6 仅绑定本机回环地址 ::1 并关闭 LPD，不监听公网 IPv6；IPv4 下载/做种不受影响"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_ipv6_public",
+        "label": "公网 IPv6 监听",
+        "initValue": "off",
+        "options": [
+          { "label": "关闭（默认，推荐）- 不监听公网 IPv6", "value": "off" },
+          { "label": "开启 - 允许公网 IPv6 监听（有安全风险）", "value": "on" }
+        ],
+        "rules": [
+          { "required": true, "message": "请选择是否开启公网 IPv6 监听" }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "⚠️ <b>安全风险：</b>开启后 Transmission 会在所有 IPv6 网卡上监听 51414/TCP、51414/UDP（Peer 连接 / uTP / DHT）以及 6771/UDP（LPD 本地节点发现），公网 IPv6 可达的主机可直接连接本应用。仅在确有 IPv6 公网下载/做种需求时开启，并建议在路由器或防火墙中限制来源地址"
+      },
+      {
+        "type": "tips",
+        "helpText": "ℹ️ <b>关闭说明：</b>默认关闭时 IPv6 对等连接与 IPv6 DHT 不可用，IPv4 下载/做种、IPv4 DHT/PEX 保持正常。LPD 无法按协议族单独关闭（其 IPv6 套接字固定监听全部网卡的 6771/UDP），因此关闭公网 IPv6 监听时会一并关闭 LPD。修改后保存将重启应用使配置生效"
       }
     ]
   }

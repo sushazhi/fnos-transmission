@@ -270,21 +270,33 @@ PYEOF
 }
 
 normalize_ipv6_bind() {
-    # 修复「IPv6 地址变更后 daemon 仍绑旧地址，必须重启应用才生效」：
-    # Transmission 4.x 的 bind-address-ipv6 默认为空串，此时它不绑通配 ::，而是绑「启动时
-    # 探测到的全局单播 IPv6 具体地址」（session.cc: bind_address() → ip_cache source address）。
-    # 而 peer TCP/UDP socket 只在启动或 bind 设置变化时创建，IPv6 前缀变更 / 临时地址轮换后
-    # 上游没有任何重绑逻辑（transmission#873），于是 socket 一直绑在已失效的旧地址上：入站连接
-    # 收不到、出站 IPv6 因绑不到源地址直接失败，只能重启 daemon 恢复。
-    # 这里把「缺失或空」归一化为 ::（通配），由内核自动跟随地址变化；用户显式填写的具体地址
-    # 一律保留，仅提示其失效风险。
+    # 公网 IPv6 监听：默认关闭（fnOS 上架审核要求），由应用设置里的
+    # wizard_ipv6_public 开关由用户主动选择开启/关闭。
+    #
+    # 关闭状态 = "bind-address-ipv6": "::1" 且 "lpd-enabled": false：
+    #   1) bind-address-ipv6 为空时，Transmission 4.x 不绑通配 ::，而是绑「启动时探测到的
+    #      全局单播 IPv6 具体地址」（session.cc: bind_address() → ip_cache source address），
+    #      既是公网监听，又会在 IPv6 前缀/临时地址变化后一直绑旧地址直到重启
+    #      （transmission#873）。写成回环 ::1 后 peer TCP/UDP 与 uTP/DHT 的 IPv6 套接字只监听
+    #      本机回环，不暴露公网，也不会随地址变化失效；IPv4 监听与 IPv4 DHT/PEX 不受影响。
+    #   2) LPD（本地节点发现）在 Transmission 4.1.5 里另开 IPv6 组播套接字，绑定固定为
+    #      通配 ::、端口 6771/UDP，不受 bind-address-ipv6 控制；只有 lpd-enabled=false 才能关掉。
+    # 开启状态（仅应用设置显式选择）= "bind-address-ipv6": "::" 且 "lpd-enabled": true。
+    #
+    # 老版本（没有开关时）的配置默认都是 "::" + LPD 开启。用一次性标记文件区分
+    # 「老配置迁移」与「新版本用户显式开启」：标记不存在时强制落为关闭状态并写标记；
+    # 标记存在后尊重 settings.json 里的用户选择，只修复缺失/为空/非法值（这些值会被
+    # 上游回退成公网具体地址）为 ::1，并在 IPv6 仅绑回环时兜底关闭 LPD。
     if [ ! -f "$CONFIG_DIR" ]; then
         return 0
     fi
-    python3 - "$CONFIG_DIR" "$LOG_FILE" << 'PYEOF'
-import json, sys
-config_path, log_path = sys.argv[1], sys.argv[2]
+    python3 - "$CONFIG_DIR" "$LOG_FILE" "${DATA_DIR}/.ipv6_listen_migrated" << 'PYEOF'
+import ipaddress, json, os, sys, tempfile
+config_path, log_path, marker_path = sys.argv[1], sys.argv[2], sys.argv[3]
 KEY = "bind-address-ipv6"
+LPD_KEY = "lpd-enabled"
+LOOPBACK = "::1"
+PUBLIC_WILDCARD = "::"
 
 def log(msg):
     print(msg)
@@ -293,6 +305,16 @@ def log(msg):
             f.write(msg + "\n")
     except Exception:
         pass
+
+def parse_addr(value):
+    try:
+        return ipaddress.ip_address(value)
+    except (ValueError, TypeError):
+        return None
+
+def is_loopback(value):
+    addr = parse_addr(value)
+    return bool(addr is not None and addr.version == 6 and addr.is_loopback)
 
 try:
     with open(config_path, 'r', encoding='utf-8') as f:
@@ -303,12 +325,43 @@ except Exception as e:
 if not isinstance(cfg, dict):
     sys.exit(0)
 
+changed = False
+notes = []
+migrated = os.path.exists(marker_path)
 value = cfg.get(KEY)
-if value is None or not str(value).strip():
-    cfg[KEY] = "::"
-    import os, tempfile
+value_norm = "" if value is None else str(value).strip()
+
+if not migrated:
+    # 旧版本升级/覆盖安装：此前没有「公网 IPv6 监听」开关，不存在用户的主动选择，按默认关闭处理
+    if value_norm != LOOPBACK or cfg.get(LPD_KEY) is not False:
+        cfg[KEY] = LOOPBACK
+        cfg[LPD_KEY] = False
+        changed = True
+        notes.append("已默认关闭公网 IPv6 监听：%s=%s，%s=false（不监听 51414/TCP、51414/UDP、6771/UDP 的公网 IPv6）" % (KEY, LOOPBACK, LPD_KEY))
+else:
+    addr = parse_addr(value_norm)
+    if value_norm == "" or addr is None or addr.version != 6:
+        # 缺失、空串、非法值（含 IPv4 写法）都会被上游当成“未指定”并回退到启动时探测到的全局 IPv6 地址
+        cfg[KEY] = LOOPBACK
+        changed = True
+        addr = parse_addr(LOOPBACK)
+        notes.append("%s 缺失/为空或无效（%r），已回退为 %s（仅回环，关闭公网 IPv6 监听）" % (KEY, value, LOOPBACK))
+    if addr.is_loopback:
+        # 未绑公网 IPv6 时不允许 LPD 单独打开公网 IPv6 的 6771/UDP
+        if cfg.get(LPD_KEY) is not False:
+            cfg[LPD_KEY] = False
+            changed = True
+            notes.append("IPv6 仅绑定回环 %s，已关闭 %s（LPD 的 IPv6 套接字固定监听所有网卡的 6771/UDP）" % (LOOPBACK, LPD_KEY))
+    elif value_norm == PUBLIC_WILDCARD and cfg.get(LPD_KEY) is True:
+        notes.append("公网 IPv6 监听已由用户主动开启（%s=%s，%s=true）" % (KEY, PUBLIC_WILDCARD, LPD_KEY))
+
+if changed:
     directory = os.path.dirname(config_path) or "."
-    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
+    except Exception as e:
+        sys.stderr.write("无法创建临时配置文件 %s: %s\n" % (directory, e))
+        sys.exit(1)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
@@ -323,9 +376,17 @@ if value is None or not str(value).strip():
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    log("已将 %s 归一化为 ::（通配监听），IPv6 地址变更后无需重启应用" % KEY)
-elif str(value).strip() != "::":
-    log("提示：%s = %s 为固定地址，IPv6 地址变更后 daemon 不会自动重绑，可能需要停止后重新启动应用" % (KEY, value))
+
+if not migrated:
+    try:
+        with open(marker_path, 'w', encoding='utf-8') as f:
+            f.write("migrated to default-off public IPv6 listening\n")
+        os.chmod(marker_path, 0o600)
+    except Exception as e:
+        log("警告：无法写入 IPv6 迁移标记 %s: %s" % (marker_path, e))
+
+for msg in notes:
+    log(msg)
 PYEOF
 }
 
@@ -575,12 +636,12 @@ PYEOF
     "incomplete-dir-enabled": false,
     "dht-enabled": true,
     "pex-enabled": true,
-    "lpd-enabled": true,
+    "lpd-enabled": false,
     "encryption": 1,
     "peer-limit-global": 200,
     "peer-port": 51414,
     "peer-port-random-on-start": false,
-    "bind-address-ipv6": "::",
+    "bind-address-ipv6": "::1",
     "rpc-enabled": true,
     "rpc-authentication-required": false,
     "rpc-bind-address": "127.0.0.1",
@@ -620,7 +681,8 @@ EOF
     # 同步 RPC 明文凭证到 .rpc_secret，供网关代理免密注入（开启认证后网关访问仍免密）
     write_rpc_secret
 
-    # 归一化 IPv6 绑定（daemon 未运行时才改配置文件，避免与运行中的 daemon 回写冲突）
+    # 应用公网 IPv6 监听策略（daemon 未运行时才改配置文件，避免与运行中的 daemon 回写冲突）：
+    # 默认关闭（IPv6 仅回环 ::1 + LPD 关闭）；老配置一次性迁移；用户显式开启则保留
     normalize_ipv6_bind
 
     # 启动transmission-daemon
@@ -779,7 +841,7 @@ case "$1" in
         exit $?
         ;;
     fix_ipv6_bind)
-        # 供升级/配置回调复用：归一化 bind-address-ipv6（详见 normalize_ipv6_bind 注释）
+        # 供安装/升级/配置回调复用：落地公网 IPv6 监听默认关闭策略（详见 normalize_ipv6_bind 注释）
         normalize_ipv6_bind
         exit $?
         ;;

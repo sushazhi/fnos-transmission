@@ -20,6 +20,8 @@ CONFIG_DIR="${TRIM_PKGVAR}/settings.json"
 CURRENT_USERNAME="transmission"
 CURRENT_SAVE_PATH="/vol1/@appshare/transmission/downloads/"
 CURRENT_PORT="9091"
+# 公网 IPv6 监听：off（默认关闭）/ on（用户主动开启）；由 settings.json 实际状态回填
+CURRENT_IPV6_PUBLIC="off"
 
 if [ -f "$CONFIG_DIR" ]; then
     echo "配置文件已存在: $CONFIG_DIR"
@@ -58,6 +60,31 @@ except Exception:
     print(9091)
 " 2>/dev/null)
     [ -z "$CURRENT_PORT" ] && CURRENT_PORT="9091"
+
+    # 回填「公网 IPv6 监听」当前状态：
+    #   以下任一情况都视为开启（存在公网 IPv6 暴露面）→ on：
+    #     - bind-address-ipv6 非回环地址（含空/非法：上游会回退成探测到的公网地址）
+    #     - lpd-enabled 为 true（LPD 的 IPv6 套接字固定监听所有网卡的 6771/UDP）
+    #   其余（::1 且 LPD 关闭）→ off
+    CURRENT_IPV6_PUBLIC=$(python3 - "$CONFIG_DIR" << 'PYEOF' 2>/dev/null
+import ipaddress, json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding='utf-8'))
+except Exception:
+    print("off")
+    raise SystemExit(0)
+value = "" if cfg.get("bind-address-ipv6") is None else str(cfg.get("bind-address-ipv6")).strip()
+is_loopback = False
+try:
+    addr = ipaddress.ip_address(value)
+    is_loopback = addr.version == 6 and addr.is_loopback
+except ValueError:
+    is_loopback = False
+exposed = (not is_loopback) or bool(cfg.get("lpd-enabled"))
+print("on" if exposed else "off")
+PYEOF
+)
+    [ "$CURRENT_IPV6_PUBLIC" = "on" ] || CURRENT_IPV6_PUBLIC="off"
 else
     echo "未找到现有配置"
 fi
@@ -67,7 +94,8 @@ fi
 echo "wizard_rpc_username="
 echo "wizard_save_path=${CURRENT_SAVE_PATH}"
 echo "wizard_webui_port=${CURRENT_PORT}"
+echo "wizard_ipv6_public=${CURRENT_IPV6_PUBLIC}"
 
-echo "当前配置: 用户名=${CURRENT_USERNAME}, 下载目录=${CURRENT_SAVE_PATH}, 端口=${CURRENT_PORT}"
+echo "当前配置: 用户名=${CURRENT_USERNAME}, 下载目录=${CURRENT_SAVE_PATH}, 端口=${CURRENT_PORT}, 公网IPv6监听=${CURRENT_IPV6_PUBLIC}"
 echo "Transmission 配置初始化完成"
 exit 0

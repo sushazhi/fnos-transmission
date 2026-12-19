@@ -301,12 +301,12 @@ else
     "incomplete-dir-enabled": false,
     "dht-enabled": true,
     "pex-enabled": true,
-    "lpd-enabled": true,
+    "lpd-enabled": false,
     "encryption": 1,
     "peer-limit-global": 200,
     "peer-port": 51414,
     "peer-port-random-on-start": false,
-    "bind-address-ipv6": "::",
+    "bind-address-ipv6": "::1",
     "rpc-enabled": true,
     "rpc-authentication-required": false,
     "rpc-bind-address": "127.0.0.1",
@@ -390,10 +390,11 @@ else
     echo "警告：未找到 main 脚本（$MAIN_BIN），跳过凭证同步" >&2
 fi
 
-# IPv6 绑定归一化：覆盖安装（沿用旧配置）时把缺失/空的 bind-address-ipv6 归一化为 ::，
-# 避免 daemon 绑到启动时探测到的具体 IPv6 地址、地址变更后不重绑（transmission#873）
+# 公网 IPv6 监听策略：默认关闭（IPv6 仅回环 ::1 + LPD 关闭），消除 51414/TCP、51414/UDP、
+# 6771/UDP 的公网 IPv6 暴露；覆盖安装/沿用旧配置时一次性迁移为关闭（详见 cmd/main 的 normalize_ipv6_bind）。
+# 已有新版本标记且用户在应用设置中主动开启的配置会原样保留。
 if [ -f "$MAIN_BIN" ]; then
-    bash "$MAIN_BIN" fix_ipv6_bind || echo "警告：IPv6 绑定归一化失败" >&2
+    bash "$MAIN_BIN" fix_ipv6_bind || echo "警告：公网 IPv6 监听默认关闭策略应用失败" >&2
 fi
 
 echo ""

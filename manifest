@@ -1,5 +1,5 @@
 appname = Transmission-SeedArk
-version = 4.1.5-0
+version = 4.1.5-1
 upstream_version = 4.1.5
 seedark_version = 0.1.5
 display_name = Transmission
@@ -31,4 +31,4 @@ desktop_uidir = ui
 desktop_applaunchname = Transmission-SeedArk.Application
 
 # 更新日志
-changelog = 更新日志<br>v4.1.5-0:<br>1. 同步上游transmission 4.1.5版本<br>2. 修复添加 HTTP / 磁力链接的状态误判
+changelog = 更新日志<br>v4.1.5-1:<br>1. 安全合规：默认关闭公网 IPv6 监听（IPv6 仅绑定本机回环 ::1 并关闭 LPD），不再监听公网 IPv6 的 51414/TCP、51414/UDP、6771/UDP 端口<br>2. 应用设置新增「公网 IPv6 监听」开关（默认关闭），仅在用户主动开启时监听公网 IPv6，并明确提示安全风险

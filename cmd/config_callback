@@ -46,6 +46,20 @@ SAVE_PATH="${wizard_save_path:-}"
 # RPC 对外绑定与认证开关（可选，不传则保留用户已有配置）
 RPC_BIND_ADDRESS="${wizard_rpc_bind_address:-}"
 RPC_AUTH_REQUIRED="${wizard_rpc_auth:-}"
+# 公网 IPv6 监听开关（on / off，留空 = 未提交：已有配置保留，全新/未迁移配置按默认 off）
+IPV6_PUBLIC="${wizard_ipv6_public:-}"
+IPV6_MARKER="${DATA_DIR}/.ipv6_listen_migrated"
+
+# 归一化取值：接受 on/off 以及 1/0、true/false；其他值直接报错
+case "$IPV6_PUBLIC" in
+    "" ) ;;
+    on|ON|1|true|True) IPV6_PUBLIC="on" ;;
+    off|OFF|0|false|False) IPV6_PUBLIC="off" ;;
+    *)
+        err "错误：无效的公网 IPv6 监听选项（仅支持 on / off）"
+        exit 1
+        ;;
+esac
 
 # 非空值就地校验一次：向导里虽有 pattern，但 CLI / 直接调用脚本不会走向导校验，
 # 这里兜住，避免不合法的用户名或过短密码被写进 settings.json。
@@ -111,10 +125,13 @@ if [ -f "$CONFIG_DIR" ]; then
 
     # 用 python3 安全更新 JSON（避免 sed 注入特殊字符破坏配置/密码）
     # 密码经环境变量传递，避免出现在命令行/进程列表中
-    RPC_PASSWORD_VAL="$RPC_PASSWORD" python3 - "$CONFIG_DIR" "$RPC_USERNAME" "$SAVE_PATH" "$WEBUI_PORT" "$RPC_BIND_ADDRESS" "$RPC_AUTH_REQUIRED" << 'PYEOF'
+    RPC_PASSWORD_VAL="$RPC_PASSWORD" IPV6_PUBLIC_VAL="$IPV6_PUBLIC" IPV6_MARKER="$IPV6_MARKER" \
+    python3 - "$CONFIG_DIR" "$RPC_USERNAME" "$SAVE_PATH" "$WEBUI_PORT" "$RPC_BIND_ADDRESS" "$RPC_AUTH_REQUIRED" << 'PYEOF'
 import json, os, sys
 config_path, username, save_path, webui_port, bind_address, auth_required = sys.argv[1:7]
 password = os.environ.get("RPC_PASSWORD_VAL", "")
+ipv6_public = os.environ.get("IPV6_PUBLIC_VAL", "")
+marker_path = os.environ.get("IPV6_MARKER", "")
 try:
     with open(config_path, 'r', encoding='utf-8') as f:
         cfg = json.load(f)
@@ -140,12 +157,33 @@ if auth_required in ("1", "true", "True"):
     cfg["rpc-authentication-required"] = True
 elif auth_required in ("0", "false", "False"):
     cfg["rpc-authentication-required"] = False
+# 公网 IPv6 监听开关（默认关闭）：
+#   关闭 = bind-address-ipv6 "::1"（仅回环）+ lpd-enabled false（LPD 的 IPv6 套接字固定监听 6771/UDP）
+#   开启 = bind-address-ipv6 "::"（所有 IPv6 网卡）+ lpd-enabled true
+# 留空表示本次未提交该字段：已有配置保留用户原有选择；尚未做过默认关闭迁移的老配置按默认关闭。
+if ipv6_public == "on":
+    cfg["bind-address-ipv6"] = "::"
+    cfg["lpd-enabled"] = True
+elif ipv6_public == "off":
+    cfg["bind-address-ipv6"] = "::1"
+    cfg["lpd-enabled"] = False
+elif not (marker_path and os.path.exists(marker_path)):
+    cfg["bind-address-ipv6"] = "::1"
+    cfg["lpd-enabled"] = False
 try:
     with open(config_path, 'w', encoding='utf-8') as f:
         json.dump(cfg, f, indent=4, ensure_ascii=False)
 except Exception as e:
     sys.stderr.write("无法写入配置文件 %s: %s\n" % (config_path, e))
     sys.exit(1)
+# 写迁移标记：此后 main 启动时不会再把用户通过本开关选择的「开启」误当老配置改回关闭
+if marker_path:
+    try:
+        with open(marker_path, 'w', encoding='utf-8') as f:
+            f.write("migrated to default-off public IPv6 listening\n")
+        os.chmod(marker_path, 0o600)
+    except Exception as e:
+        sys.stderr.write("警告：无法写入 IPv6 迁移标记 %s: %s\n" % (marker_path, e))
 PYEOF
     if [ $? -ne 0 ]; then
         err "错误：更新配置文件失败"
@@ -195,6 +233,14 @@ else
     else
         RPC_AUTH_BOOL="false"
     fi
+    # 公网 IPv6 监听默认关闭；仅当用户在向导中显式选择开启时才开放公网 IPv6
+    if [ "$IPV6_PUBLIC" = "on" ]; then
+        IPV6_BIND_ADDRESS="::"
+        LPD_ENABLED_BOOL="true"
+    else
+        IPV6_BIND_ADDRESS="::1"
+        LPD_ENABLED_BOOL="false"
+    fi
 
     cat > "$CONFIG_DIR" << EOF
 {
@@ -202,12 +248,12 @@ else
     "incomplete-dir-enabled": false,
     "dht-enabled": true,
     "pex-enabled": true,
-    "lpd-enabled": true,
+    "lpd-enabled": ${LPD_ENABLED_BOOL},
     "encryption": 1,
     "peer-limit-global": 200,
     "peer-port": 51414,
     "peer-port-random-on-start": false,
-    "bind-address-ipv6": "::",
+    "bind-address-ipv6": "${IPV6_BIND_ADDRESS}",
     "rpc-enabled": true,
     "rpc-authentication-required": ${RPC_AUTH_BOOL},
     "rpc-bind-address": "${RPC_BIND_ADDRESS}",
@@ -221,6 +267,9 @@ else
     "utp-enabled": true
 }
 EOF
+    # 标记已应用新版本的 IPv6 策略（默认关闭或用户显式选择），避免 main 启动时误判为老配置
+    printf 'migrated to default-off public IPv6 listening\n' > "$IPV6_MARKER" 2>/dev/null || true
+    chmod 600 "$IPV6_MARKER" 2>/dev/null || true
 fi
 
 chown -R package:package "$DATA_DIR" 2>/dev/null || true
@@ -236,6 +285,25 @@ EFFECTIVE_USERNAME=""
 if [ -f "$CONFIG_DIR" ]; then
     EFFECTIVE_USERNAME=$(python3 -c "import json; print(json.load(open('$CONFIG_DIR')).get('rpc-username',''))" 2>/dev/null)
 fi
+# 展示生效后的公网 IPv6 监听状态（与实际 settings.json 一致）
+EFFECTIVE_IPV6_PUBLIC=$(python3 - "$CONFIG_DIR" << 'PYEOF' 2>/dev/null
+import ipaddress, json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding='utf-8'))
+except Exception:
+    print("off")
+    raise SystemExit(0)
+value = "" if cfg.get("bind-address-ipv6") is None else str(cfg.get("bind-address-ipv6")).strip()
+is_loopback = False
+try:
+    addr = ipaddress.ip_address(value)
+    is_loopback = addr.version == 6 and addr.is_loopback
+except ValueError:
+    is_loopback = False
+print("on" if ((not is_loopback) or bool(cfg.get("lpd-enabled"))) else "off")
+PYEOF
+)
+[ "$EFFECTIVE_IPV6_PUBLIC" = "on" ] || EFFECTIVE_IPV6_PUBLIC="off"
 
 echo ""
 echo "==================================="
@@ -246,6 +314,11 @@ echo "用户名: ${EFFECTIVE_USERNAME:-${RPC_USERNAME:-未修改（保留原用�
 echo ""
 echo "网关模式: /app/Transmission-SeedArk（经 fnOS 网关 unix socket，无 TCP 端口）"
 echo "RPC 服务: 127.0.0.1:${WEBUI_PORT}"
+if [ "$EFFECTIVE_IPV6_PUBLIC" = "on" ]; then
+    echo "公网 IPv6 监听: 已开启（IPv6 网卡监听 51414/TCP、51414/UDP、6771/UDP，请注意安全风险）"
+else
+    echo "公网 IPv6 监听: 已关闭（IPv6 仅绑定回环 ::1，LPD 关闭）"
+fi
 echo ""
 
 # 根据之前的状态决定是否启动服务

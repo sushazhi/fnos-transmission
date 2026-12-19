@@ -404,6 +404,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 | 访问地址 | fnOS 桌面图标（统一网关 `/app/Transmission-SeedArk`） |
 | WebUI 服务 | SeedArk 直连 fnOS 统一网关（`Transmission-SeedArk.sock`） |
 | RPC 端口 | 9091 (可在应用设置中修改) |
+| 公网 IPv6 监听 | 默认关闭：IPv6 仅绑定回环 `::1` 且关闭 LPD；可在**应用设置**中主动开启 |
 | 架构 | ARM64 (aarch64) / amd64 (x86_64) |
 
 > 📌 **端口修改**：安装或应用设置中可自定义 RPC 端口
@@ -424,6 +425,21 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 | Transmission RPC | 127.0.0.1:9091 | 可在**应用设置**中修改，管理界面自动跟随 |
 
 > 📌 **说明**：通过统一网关访问始终使用固定地址；应用设置中的端口对应 Transmission RPC 服务端口。
+
+### 公网 IPv6 监听（默认关闭）
+
+为满足 fnOS 应用安全要求，Transmission 默认**不监听公网 IPv6**：
+
+| 状态 | `settings.json` 实际值 | 监听行为 |
+|------|------------------------|----------|
+| 关闭（默认） | `"bind-address-ipv6": "::1"`、`"lpd-enabled": false` | IPv6 对等连接 / uTP / DHT 仅绑定本机回环 `::1`，不开放公网 IPv6；LPD 关闭。IPv4 下载/做种、IPv4 DHT/PEX 不受影响 |
+| 开启（用户主动选择） | `"bind-address-ipv6": "::"`、`"lpd-enabled": true` | 所有 IPv6 网卡监听 `51414/TCP`、`51414/UDP`（Peer/uTP/DHT）与 `6771/UDP`（LPD） |
+
+- 开关位于 **系统设置 - 应用 - Transmission - 设置 - 公网 IPv6 监听**，`wizard_ipv6_public`：`off`（默认，推荐）/ `on`；设置页会回填当前实际状态，并明确提示开启后的安全风险
+- 开启后公网 IPv6 可达的主机可以直接连接本服务，请仅在确有 IPv6 公网下载/做种需求时开启，并建议在路由器或防火墙中限制来源地址
+- LPD 的 IPv6 组播套接字在 Transmission 4.1.5 中固定绑定 `::` 的 `6771/UDP`，不受 `bind-address-ipv6` 控制；因此关闭公网 IPv6 监听时会一并关闭 LPD（无法按协议族单独开关）
+- 从没有该开关的旧版本升级/覆盖安装时，会自动一次性迁移为关闭状态；之后在设置页选择「开启」会被保留（迁移标记文件 `${TRIM_PKGVAR}/.ipv6_listen_migrated`）
+- `bind-address-ipv6` 缺失、为空或非法时会被上游回退为「启动时探测到的具体全局 IPv6 地址」（公网监听），因此 `cmd/main` 启动时始终把它修复为 `::1`；同时这也避免了 IPv6 前缀变化后 socket 仍绑旧地址、必须重启应用的问题（transmission#873）
 
 ---
 

@@ -243,9 +243,9 @@ if [ -n "$MAIN_SCRIPT" ]; then
     # 同步/修复网关免密凭证：升级后 settings.json 密码通常已是 hash，
     # 若 .rpc_secret 缺失则重建随机内部凭证，避免升级后打开桌面图标弹认证框
     bash "$MAIN_SCRIPT" write_secret || echo "警告：凭证同步失败，网关免密可能失效" >&2
-    # IPv6 绑定归一化：老配置里 bind-address-ipv6 缺失或为空时会被 daemon 绑到「启动时探测到的
-    # 全局单播 IPv6 具体地址」，地址变更后不会重绑（transmission#873），必须重启应用才恢复；
-    # 归一化为 :: 即可自动跟随地址变化。用户显式填写的具体地址保留不动。
+    # 公网 IPv6 监听策略：默认关闭（IPv6 仅回环 ::1 + LPD 关闭），消除 51414/TCP、51414/UDP、
+    # 6771/UDP 的公网 IPv6 暴露。从没有该开关的旧版本升级时一次性迁移为关闭；已有新版本标记
+    # 且用户在应用设置中主动开启的配置原样保留（详见 cmd/main 的 normalize_ipv6_bind）。
     bash "$MAIN_SCRIPT" fix_ipv6_bind || true
     bash "$MAIN_SCRIPT" start
     EXIT_CODE=$?
