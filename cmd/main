@@ -298,6 +298,24 @@ LPD_KEY = "lpd-enabled"
 LOOPBACK = "::1"
 PUBLIC_WILDCARD = "::"
 
+def _owner():
+    try:
+        import pwd
+        pw = pwd.getpwnam("package")
+        return pw.pw_uid, pw.pw_gid
+    except Exception:
+        return None
+
+OWNER = _owner()
+
+def chown_owner(path):
+    if OWNER is None:
+        return
+    try:
+        os.chown(path, OWNER[0], OWNER[1])
+    except OSError:
+        pass
+
 def log(msg):
     print(msg)
     try:
@@ -369,6 +387,7 @@ if changed:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
+        chown_owner(tmp)
         os.replace(tmp, config_path)
     except Exception as e:
         sys.stderr.write("无法原子写入配置文件 %s: %s\n" % (config_path, e))
@@ -382,6 +401,7 @@ if not migrated:
         with open(marker_path, 'w', encoding='utf-8') as f:
             f.write("migrated to default-off public IPv6 listening\n")
         os.chmod(marker_path, 0o600)
+        chown_owner(marker_path)
     except Exception as e:
         log("警告：无法写入 IPv6 迁移标记 %s: %s" % (marker_path, e))
 

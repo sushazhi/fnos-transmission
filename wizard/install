@@ -1,76 +1,48 @@
 [
   {
-    "stepTitle": "🚀 欢迎安装 Transmission",
+    "stepTitle": "🚀 安装 Transmission",
     "items": [
       {
         "type": "tips",
-        "helpText": "✨ <b>轻量级BitTorrent下载工具</b>，默认启用WebUI现代界面"
+        "helpText": "✨ <b>轻量级 BitTorrent 下载工具：</b>支持磁力链接、种子文件、DHT/PEX/LSD；已接入 fnOS 统一网关免密登录，安装后从桌面图标打开即可（装过旧版 transmission 会自动迁移原任务与设置）"
       },
       {
         "type": "tips",
-        "helpText": "📡 <b>核心功能：</b>磁力链接、种子文件、DHT/PEX/LSD P2P网络、速度控制"
+        "helpText": "🛡️ <b>公网 IPv6 监听（默认关闭）：</b>按 fnOS 应用商店上架审核要求，默认关闭公网 IPv6 监听，避免 51414/TCP、51414/UDP、6771/UDP 端口直接暴露在公网 IPv6。关闭时 IPv6 仅绑定本机回环地址 ::1 并关闭 LPD，不监听公网 IPv6；IPv4 下载/做种不受影响"
       },
       {
-        "type": "tips",
-        "helpText": "🌐 <b>访问地址：</b>通过fnOS桌面图标打开，或访问 http://<NAS_IP>:5666/app/Transmission-SeedArk/"
-      },
-      {
-        "type": "tips",
-        "helpText": "🐛 <b>问题反馈：</b><a href='https://github.com/sushazhi/fnos-transmission/issues' target='_blank'>GitHub Issues</a>"
-      },
-      {
-        "type": "tips",
-        "helpText": "🔄 <b>数据迁移：</b>如果本机装过旧版本的 Transmission（包名 transmission），安装时会自动把原有的下载任务、种子和设置复制过来。旧数据会原样保留，确认新版本正常后可自行清理。"
-      }
-    ]
-  },
-  {
-    "stepTitle": "📁 设置下载目录",
-    "items": [
-      {
-        "type": "tips",
-        "helpText": "✅ <b>默认使用应用数据目录下的 downloads 文件夹</b>，无需手动填写，直接下一步即可"
-      },
-      {
-        "type": "tips",
-        "helpText": "🔐 <b>访问权限：</b>下载目录在系统设置 - 应用 - Transmission 中默认已授权访问"
-      },
-      {
-        "type": "tips",
-        "helpText": "🎯 <b>更改下载目录：</b>安装后可在应用页面内使用文件选择器重新选择下载保存目录"
-      },
-      {
-        "type": "text",
-        "field": "wizard_save_path",
-        "label": "下载保存目录（可选修改）",
-        "initValue": "/vol1/@appshare/transmission/downloads/",
+        "type": "radio",
+        "field": "wizard_ipv6_public",
+        "label": "公网 IPv6 监听",
+        "initValue": "off",
+        "options": [
+          { "label": "关闭（默认，推荐）- 符合商店审核默认安全要求", "value": "off" },
+          { "label": "开启 - 允许公网 IPv6 监听（PT 等需要 IPv6 公网连接时选择，有安全风险）", "value": "on" }
+        ],
         "rules": [
-          {
-            "required": true,
-            "message": "请输入下载保存目录"
-          }
+          { "required": true, "message": "请选择是否开启公网 IPv6 监听" }
         ]
       },
       {
         "type": "tips",
-        "helpText": "💡 下载的文件将直接保存到此目录；默认目录会在启动时自动创建"
-      }
-    ]
-  },
-  {
-    "stepTitle": "🔐 免密登录（统一网关）",
-    "items": [
-      {
-        "type": "tips",
-        "helpText": "✅ <b>自动免密：</b>应用已接入 fnOS 统一网关，登录 fnOS 后即可直接打开 Transmission，无需输入账号密码"
+        "helpText": "🎯 <b>PT 用户建议开启：</b>PT 站点或种子通常支持 IPv6，开启后可获得 IPv6 入站 Peer 连接、做种与下载连通性更好（如 IPv6-only 站点则必须开启）。默认关闭仅为满足商店审核的默认安全要求，不影响您按需主动开启"
       },
       {
         "type": "tips",
-        "helpText": "🛡️ <b>自动凭证：</b>安装时系统会自动生成随机内部凭证，无需手动设置，也不会使用公开默认密码"
+        "helpText": "⚠️ <b>安全风险：</b>开启后 Transmission 会在所有 IPv6 网卡上监听 51414/TCP、51414/UDP（Peer 连接 / uTP / DHT）以及 6771/UDP（LPD 本地节点发现），公网 IPv6 可达的主机可直接连接本应用。建议在路由器或防火墙中限制来源地址；安装后也可在 应用设置 中随时修改"
+      },
+      {
+        "type": "text",
+        "field": "wizard_save_path",
+        "label": "下载保存目录",
+        "initValue": "/vol1/@appshare/transmission/downloads/",
+        "rules": [
+          { "required": true, "message": "请输入下载保存目录" }
+        ]
       },
       {
         "type": "tips",
-        "helpText": "💡 <b>如需手动管理：</b>安装后可在 系统设置 - 应用 - Transmission - 设置 中修改 WebUI 用户名/密码"
+        "helpText": "💡 默认目录启动时自动创建并已授权访问，直接下一步即可；下载文件将保存到此目录"
       }
     ]
   }

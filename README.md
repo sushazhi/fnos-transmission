@@ -326,14 +326,14 @@ python build.py --arch arm64
 # 2) 安装到设备（应用中心 → 手动安装，或用 fnos-cli 预检后安装）
 fnos-cli app install-fpk ./Transmission-SeedArk-4.1.4-2-arm64.fpk \
   --volume-id 1 --dry-run --yes \
-  --custom-parameters '[{"key":"wizard_save_path","value":"/vol1/@appshare/transmission/downloads/"}]'
+  --custom-parameters '[{"key":"wizard_save_path","value":"/vol1/@appshare/transmission/downloads/"},{"key":"wizard_ipv6_public","value":"off"}]'
 
 # 3) 打开桌面入口确认（网关路径 /app/Transmission-SeedArk；未登录时返回 invalid token 属正常）
 curl -i http://<NAS_IP>:5666/app/Transmission-SeedArk/
 ```
 
 - `--dry-run` 会真的把包上传并解析，输出里的 `packageVerification.status = verified` 才是签名/结构通过；`canUpgrade`、约束检查也一并在里面
-- 安装向导有必填项，CLI 必须带 `--custom-parameters`（本仓库只有一个 `wizard_save_path`），否则会提示改用应用中心界面安装
+- 安装向导有必填项，CLI 必须带 `--custom-parameters`（`wizard_save_path` 与 `wizard_ipv6_public`，后者默认 `off`），否则会提示改用应用中心界面安装
 - **同版本覆盖安装会被应用中心拒绝**（实测返回 `code 10236`）：重复测试要么先把版本号 +1（调试包），要么卸载旧版再装（注意 `@appdata/transmission` 会一起删）
 
 
@@ -435,7 +435,8 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 | 关闭（默认） | `"bind-address-ipv6": "::1"`、`"lpd-enabled": false` | IPv6 对等连接 / uTP / DHT 仅绑定本机回环 `::1`，不开放公网 IPv6；LPD 关闭。IPv4 下载/做种、IPv4 DHT/PEX 不受影响 |
 | 开启（用户主动选择） | `"bind-address-ipv6": "::"`、`"lpd-enabled": true` | 所有 IPv6 网卡监听 `51414/TCP`、`51414/UDP`（Peer/uTP/DHT）与 `6771/UDP`（LPD） |
 
-- 开关位于 **系统设置 - 应用 - Transmission - 设置 - 公网 IPv6 监听**，`wizard_ipv6_public`：`off`（默认，推荐）/ `on`；设置页会回填当前实际状态，并明确提示开启后的安全风险
+- 开关在**安装向导**和**系统设置 - 应用 - Transmission - 设置**中均有提供，字段 `wizard_ipv6_public`：`off`（默认，推荐）/ `on`；设置页会回填当前实际状态，并明确提示开启后的安全风险；安装向导已精简为单步（公网 IPv6 监听 + 下载保存目录）
+- PT 等依赖 IPv6 公网连接/做种的用户建议在安装时或安装后开启，以获得 IPv6 入站 Peer 连接
 - 开启后公网 IPv6 可达的主机可以直接连接本服务，请仅在确有 IPv6 公网下载/做种需求时开启，并建议在路由器或防火墙中限制来源地址
 - LPD 的 IPv6 组播套接字在 Transmission 4.1.5 中固定绑定 `::` 的 `6771/UDP`，不受 `bind-address-ipv6` 控制；因此关闭公网 IPv6 监听时会一并关闭 LPD（无法按协议族单独开关）
 - 从没有该开关的旧版本升级/覆盖安装时，会自动一次性迁移为关闭状态；之后在设置页选择「开启」会被保留（迁移标记文件 `${TRIM_PKGVAR}/.ipv6_listen_migrated`）

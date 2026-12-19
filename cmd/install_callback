@@ -47,6 +47,26 @@ RPC_PASSWORD="${wizard_rpc_password:-}"
 # 获取下载目录配置（从向导或环境变量）
 SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
 
+# 安装向导中的「公网 IPv6 监听」开关（on / off；未提交时留空 = 默认关闭）
+# 默认关闭为 fnOS 应用商店审核要求；仅用户主动选择开启时才开放公网 IPv6。
+INSTALL_IPV6_PUBLIC="${wizard_ipv6_public:-}"
+case "$INSTALL_IPV6_PUBLIC" in
+    "" ) ;;
+    on|ON|1|true|True) INSTALL_IPV6_PUBLIC="on" ;;
+    off|OFF|0|false|False) INSTALL_IPV6_PUBLIC="off" ;;
+    *)
+        echo "错误：无效的公网 IPv6 监听选项（仅支持 on / off）" > "$TRIM_TEMP_LOGFILE"
+        exit 1
+        ;;
+esac
+if [ "$INSTALL_IPV6_PUBLIC" = "on" ]; then
+    INSTALL_IPV6_BIND="::"
+    INSTALL_LPD_ENABLED="true"
+else
+    INSTALL_IPV6_BIND="::1"
+    INSTALL_LPD_ENABLED="false"
+fi
+
 # 从旧包名 transmission 迁移过来的数据：沿用旧配置里的下载目录，
 # 不要用安装向导的默认值把它冲掉（用户原来的下载目录可能不是默认路径）。
 MIGRATE_FLAG="${DATA_DIR}/.migrated_from_transmission"
@@ -301,12 +321,12 @@ else
     "incomplete-dir-enabled": false,
     "dht-enabled": true,
     "pex-enabled": true,
-    "lpd-enabled": false,
+    "lpd-enabled": ${INSTALL_LPD_ENABLED},
     "encryption": 1,
     "peer-limit-global": 200,
     "peer-port": 51414,
     "peer-port-random-on-start": false,
-    "bind-address-ipv6": "::1",
+    "bind-address-ipv6": "${INSTALL_IPV6_BIND}",
     "rpc-enabled": true,
     "rpc-authentication-required": false,
     "rpc-bind-address": "127.0.0.1",
@@ -376,6 +396,82 @@ PYEOF
     fi
 else
     echo "警告：未找到迁移脚本 $CALLBACK_MIGRATE" > "$TRIM_TEMP_LOGFILE"
+fi
+
+# ---------------------------------------------------------------------------
+# 应用安装向导中用户选择的「公网 IPv6 监听」
+# 放在旧数据迁移兜底之后执行，避免刚写入的选择被迁移过来的旧 settings.json 覆盖。
+#   有值：按选择写入 bind-address-ipv6 / lpd-enabled，并写迁移标记，之后 main 启动时
+#         不会把用户主动开启误当老配置改回关闭
+#   留空：不写入，交给 main 的 fix_ipv6_bind 按默认关闭处理（新装默认关闭 / 老配置一次性迁移）
+# ---------------------------------------------------------------------------
+if [ -n "$INSTALL_IPV6_PUBLIC" ] && [ -f "$CONFIG_DIR" ]; then
+    INSTALL_IPV6_PUBLIC_VAL="$INSTALL_IPV6_PUBLIC" IPV6_MARKER="${DATA_DIR}/.ipv6_listen_migrated" \
+    python3 - "$CONFIG_DIR" << 'PYEOF'
+import json, os, sys, tempfile
+
+def _owner():
+    try:
+        import pwd
+        pw = pwd.getpwnam("package")
+        return pw.pw_uid, pw.pw_gid
+    except Exception:
+        return None
+
+OWNER = _owner()
+
+def chown_owner(path):
+    if OWNER is None:
+        return
+    try:
+        os.chown(path, OWNER[0], OWNER[1])
+    except OSError:
+        pass
+
+path = sys.argv[1]
+val = os.environ.get("INSTALL_IPV6_PUBLIC_VAL", "")
+marker = os.environ.get("IPV6_MARKER", "")
+try:
+    with open(path, 'r', encoding='utf-8') as f:
+        cfg = json.load(f)
+except Exception as e:
+    sys.stderr.write("无法读取配置文件 %s: %s\n" % (path, e))
+    sys.exit(1)
+if val == "on":
+    cfg["bind-address-ipv6"] = "::"
+    cfg["lpd-enabled"] = True
+elif val == "off":
+    cfg["bind-address-ipv6"] = "::1"
+    cfg["lpd-enabled"] = False
+else:
+    sys.exit(0)
+directory = os.path.dirname(path) or "."
+fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=directory)
+try:
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(cfg, f, indent=4, ensure_ascii=False)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o600)
+    chown_owner(tmp)
+    os.replace(tmp, path)
+    if marker:
+        with open(marker, 'w', encoding='utf-8') as f:
+            f.write("migrated to default-off public IPv6 listening\n")
+        os.chmod(marker, 0o600)
+        chown_owner(marker)
+except Exception as e:
+    sys.stderr.write("应用安装向导的公网 IPv6 监听选择失败: %s\n" % e)
+    sys.exit(1)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+print("已按安装向导设置公网 IPv6 监听: %s" % ("开启（51414/TCP、51414/UDP、6771/UDP 将监听公网 IPv6）" if val == "on" else "关闭（仅回环 ::1，LPD 关闭）"))
+PYEOF
+    if [ $? -ne 0 ]; then
+        echo "警告：应用安装向导的公网 IPv6 监听选择未能应用" > "$TRIM_TEMP_LOGFILE"
+    fi
 fi
 
 # 包内 cmd/* 无执行位（实测 fpk 为 0666），一律用 bash 调起；兜底路径按 appname 拼，
