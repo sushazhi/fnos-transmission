@@ -31,4 +31,4 @@ desktop_uidir = ui
 desktop_applaunchname = Transmission-SeedArk.Application
 
 # 更新日志
-changelog = 更新日志<br>v4.1.5-0:<br>1. 同步上游transmission 4.1.5版本<br>2. 修复添加 HTTP / 磁力链接的状态误判<br>3. 安全合规：按 fnOS 应用商店审核要求默认关闭公网 IPv6 监听（IPv6 仅绑定本机回环 ::1 并关闭 LPD），不再监听公网 IPv6 的 51414/TCP、51414/UDP、6771/UDP 端口<br>4. 安装向导与应用设置新增「公网 IPv6 监听」开关（默认关闭），PT 等需要 IPv6 公网连接的用户可主动开启，并明确提示安全风险<br>5. 精简安装向导界面，合并为单步（公网 IPv6 监听 + 下载保存目录）
+changelog = 更新日志<br>v4.1.5-0:<br>1. 同步上游transmission 4.1.5版本<br>2. 修复添加 HTTP / 磁力链接的状态误判<br>3. 安全合规：按 fnOS 应用商店审核要求默认关闭公网 IPv6 监听（IPv6 仅绑定本机回环 ::1 并关闭 LPD），不再监听公网 IPv6 的 51414/TCP、51414/UDP、6771/UDP 端口<br>4. 安装向导与应用设置新增「公网 IPv6 监听」开关（默认关闭），PT 等需要 IPv6 公网连接的用户可主动开启，并明确提示安全风险<br>5. 精简安装向导为两步（公网 IPv6 监听、下载保存目录），移除冗余说明页
