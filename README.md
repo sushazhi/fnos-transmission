@@ -37,16 +37,30 @@
 
 ### PT 专用版构建（`pt` 分支）
 
-- 版本号与 Transmission 上游一致：`manifest` 的 `version = 4.0.5`、`upstream_version = 4.0.5`，发布标签为 `v4.0.5`。
-- 与商店版共用 `appname = Transmission-SeedArk`，**不并存**；安装 PT 版会替换商店版。`4.0.5` 低于商店版 `4.1.5-1`，fnOS 不会把 PT 版当作商店版的升级，需先卸载商店版再安装 PT 版。
+- 版本号前三段与 Transmission 上游一致，第四段为构建日期：`manifest` 的 `version = 4.0.5.<YYYYMMDD>`（当前 `4.0.5.20261222`）、`upstream_version = 4.0.5`；发布标签为 `v4.0.5.<YYYYMMDD>`（当前 `v4.0.5.20261222`）。
+- PT 分支固定使用 **fnpack 1.2.3**（支持四段版本号；不签名，也不接受 `--nosign`）。主分支仍使用 fnpack 1.3.4 签名打包。
+- 与商店版共用 `appname = Transmission-SeedArk`，**不并存**；安装 PT 版会替换商店版。`4.0.5.x` 低于商店版 `4.1.5-1`，fnOS 不会把 PT 版当作商店版的升级，需先卸载商店版再安装 PT 版；PT 版每次把日期段递增，可在 PT 版之间正常升级。
 - PT 版默认开启公网 IPv6 监听（`bind-address-ipv6 = "::"`、`lpd-enabled = true`），安装向导与应用设置仍可关闭；已有用户的选择会被保留。
-- 每次构建：把 `pt` 分支更新到最新提交，然后将 `v4.0.5` 标签移到该提交并强制推送（或直接重新运行 `v4.0.5` 的 workflow）。因为版本号固定为 `4.0.5`，fnOS 不会把重打包识别为新版本，发布时只能覆盖 Release 中同名的 fpk，已安装用户需要覆盖安装/重装；若以后要按版本升级，再改用 `4.0.5-N` 递增修订号。
+- 每次构建：在 `pt` 分支把 `manifest` 的日期段改为当天 `YYYYMMDD`（同一天多次构建则顺延日期或手工递增数字段）并提交，然后打不可变标签 `v4.0.5.<YYYYMMDD>` 并推送。`v4.0.5` 这种三段标签只表示上游版本，不用于 PT 产物。
 
   ```bash
+  # 先把 manifest 的 version 改为 4.0.5.20261222 并提交到 pt 分支
   git push origin pt
-  git tag -f v4.0.5
-  git push --force origin v4.0.5
+  git tag v4.0.5.20261222
+  git push origin v4.0.5.20261222
   ```
+
+- **定期同步主分支源码（手动 rebase）**：`pt` 分支保持为「main 最新提交 + PT 专用改动」的线性历史。定期执行：
+
+  ```bash
+  git fetch origin
+  git switch pt
+  git rebase origin/main
+  # 冲突时解决后 git add <文件> && git rebase --continue
+  git push --force-with-lease origin pt
+  ```
+
+  不要用 `git merge main` 或直接覆盖 `pt` 分支；rebase 后确认 `manifest` 仍是 `4.0.5.<日期>`、`upstream_version = 4.0.5`，工作流仍是 fnpack 1.2.3。若主分支修改了同名的版本号、IPv6 默认值或 workflow，rebase 时需按 PT 规则保留 PT 侧设置。
 
 ---
 
