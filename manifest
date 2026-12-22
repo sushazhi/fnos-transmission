@@ -1,9 +1,9 @@
 appname = Transmission-SeedArk
-version = 4.1.5-1
-upstream_version = 4.1.5
+version = 4.1.5-20261222
+upstream_version = 4.0.5
 seedark_version = 0.1.5
-display_name = Transmission
-desc = <b>轻量级BitTorrent下载工具</b>，支持磁力链接、种子文件、DHT/PEX/LSD P2P网络。<br><br>✨ <b>全新现代 Web 界面</b>：基于 Go + React 重构的管理面板，WebSocket 实时推送、移动端优先、PWA 可安装。<br><br>🔐 <b>免密登录：</b>接入fnOS统一网关，登录系统后即可直接打开，无需设置账号密码。<br><br>🌐 <b>访问方式：</b>通过fnOS统一网关（桌面图标）访问，无需配置端口。<br><br>🔧 <b>端口修改：</b>如需自定义本机内部RPC端口，可在<b>应用设置</b>中修改。<br><br>🐛 <b>问题反馈：</b><a href="https://github.com/sushazhi/fnos-transmission/issues" target="_blank">GitHub Issues</a> | QQ 群：1097501875
+display_name = Transmission PT
+desc = <b>PT 专用版：轻量级BitTorrent下载工具</b>，支持磁力链接、种子文件、DHT/PEX/LSD P2P网络。<br><br>🌐 <b>PT 版默认开启公网 IPv6 监听</b>（bind-address-ipv6=::、lpd-enabled=true），安装向导与应用设置仍可关闭；与商店版共用 appname，安装 PT 版会替换商店版，二者不并存。<br><br>✨ <b>全新现代 Web 界面</b>：基于 Go + React 重构的管理面板，WebSocket 实时推送、移动端优先、PWA 可安装。<br><br>🔐 <b>免密登录：</b>接入fnOS统一网关，登录系统后即可直接打开，无需设置账号密码。<br><br>🌐 <b>访问方式：</b>通过fnOS统一网关（桌面图标）访问，无需配置端口。<br><br>🔧 <b>端口修改：</b>如需自定义本机内部RPC端口，可在<b>应用设置</b>中修改。<br><br>🐛 <b>问题反馈：</b><a href="https://github.com/sushazhi/fnos-transmission/issues" target="_blank">GitHub Issues</a> | QQ 群：1097501875
 
 # 系统要求
 # platform：仓库侧保留 all（表示两种架构都会构建），但**打包时会被按 --arch 改写成**
@@ -31,4 +31,4 @@ desktop_uidir = ui
 desktop_applaunchname = Transmission-SeedArk.Application
 
 # 更新日志
-changelog = 更新日志<br>v4.1.5-1:<br>1. 新增通知中心与系统日志页，顶栏铃铛显示未读数<br>2. 桌面端顶栏新增限速、自动化与清理已完成种子快捷入口<br>3. 修复 Tracker 连接失败的种子未纳入错误筛选、错误分布与错误通知<br>4. 修复 Tracker 告警横幅显示历史时长、关闭后重开再次出现的问题
+changelog = 更新日志<br>v4.1.5-20261222（PT 专用版）:<br>1. Transmission 上游固定为 4.0.5<br>2. 默认开启公网 IPv6 监听（bind-address-ipv6=::、lpd-enabled=true），安装向导与应用设置仍可关闭<br>3. 与商店版使用同一 appname，安装 PT 版会替换商店版，二者不并存

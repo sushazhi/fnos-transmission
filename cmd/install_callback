@@ -47,11 +47,11 @@ RPC_PASSWORD="${wizard_rpc_password:-}"
 # 获取下载目录配置（从向导或环境变量）
 SAVE_PATH="${wizard_save_path:-/vol1/@appshare/transmission/downloads/}"
 
-# 安装向导中的「公网 IPv6 监听」开关（on / off；未提交时留空 = 默认关闭）
-# 默认关闭为 fnOS 应用商店审核要求；仅用户主动选择开启时才开放公网 IPv6。
+# 安装向导中的「公网 IPv6 监听」开关（on / off；未提交时留空 = PT 版默认开启）
+# PT 专用版默认开启公网 IPv6；用户显式选择关闭时才关闭。
 INSTALL_IPV6_PUBLIC="${wizard_ipv6_public:-}"
 case "$INSTALL_IPV6_PUBLIC" in
-    "" ) ;;
+    "" ) INSTALL_IPV6_PUBLIC="on" ;;
     on|ON|1|true|True) INSTALL_IPV6_PUBLIC="on" ;;
     off|OFF|0|false|False) INSTALL_IPV6_PUBLIC="off" ;;
     *)
@@ -403,7 +403,7 @@ fi
 # 放在旧数据迁移兜底之后执行，避免刚写入的选择被迁移过来的旧 settings.json 覆盖。
 #   有值：按选择写入 bind-address-ipv6 / lpd-enabled，并写迁移标记，之后 main 启动时
 #         不会把用户主动开启误当老配置改回关闭
-#   留空：不写入，交给 main 的 fix_ipv6_bind 按默认关闭处理（新装默认关闭 / 老配置一次性迁移）
+#   留空：按 PT 版默认开启处理（由 main 的 fix_ipv6_bind 兜底）
 # ---------------------------------------------------------------------------
 if [ -n "$INSTALL_IPV6_PUBLIC" ] && [ -f "$CONFIG_DIR" ]; then
     INSTALL_IPV6_PUBLIC_VAL="$INSTALL_IPV6_PUBLIC" IPV6_MARKER="${DATA_DIR}/.ipv6_listen_migrated" \
@@ -458,7 +458,7 @@ try:
     os.replace(tmp, path)
     if marker:
         with open(marker, 'w', encoding='utf-8') as f:
-            f.write("migrated to default-off public IPv6 listening\n")
+            f.write("migrated to PT default-on public IPv6 listening\n")
         os.chmod(marker, 0o600)
         chown_owner(marker)
 except Exception as e:
@@ -486,11 +486,11 @@ else
     echo "警告：未找到 main 脚本（$MAIN_BIN），跳过凭证同步" >&2
 fi
 
-# 公网 IPv6 监听策略：默认关闭（IPv6 仅回环 ::1 + LPD 关闭），消除 51414/TCP、51414/UDP、
-# 6771/UDP 的公网 IPv6 暴露；覆盖安装/沿用旧配置时一次性迁移为关闭（详见 cmd/main 的 normalize_ipv6_bind）。
-# 已有新版本标记且用户在应用设置中主动开启的配置会原样保留。
+# 公网 IPv6 监听策略：PT 版默认开启（IPv6 通配 :: + LPD 开启），便于 PT 站点 IPv6 入站连接；
+# 首次安装/沿用旧配置时一次性迁移为开启（详见 cmd/main 的 normalize_ipv6_bind）。
+# 已有新版本标记且用户在应用设置中主动关闭的配置会原样保留。
 if [ -f "$MAIN_BIN" ]; then
-    bash "$MAIN_BIN" fix_ipv6_bind || echo "警告：公网 IPv6 监听默认关闭策略应用失败" >&2
+    bash "$MAIN_BIN" fix_ipv6_bind || echo "警告：PT 版公网 IPv6 监听默认开启策略应用失败" >&2
 fi
 
 echo ""

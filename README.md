@@ -1,11 +1,13 @@
 # Transmission for fnOS 🚀
 
-[![Transmission Version](https://img.shields.io/badge/Transmission-4.1.4-blue?style=flat-square)](https://github.com/transmission/transmission/releases)
+[![Transmission Version](https://img.shields.io/badge/Transmission-4.0.5-blue?style=flat-square)](https://github.com/transmission/transmission/releases)
 [![WebUI](https://img.shields.io/badge/WebUI-Go%2BReact-green?style=flat-square)](https://github.com/sushazhi/SeedArk)
 [![Platform](https://img.shields.io/badge/Platform-fnOS-green?style=flat-square)](https://www.fnnas.com/)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
 > 📌 **注意**：本应用支持 **ARM64 (aarch64)** 和 **amd64 (x86_64)** 架构，系统要求 **fnOS v1.2.0401 及以上**。
+>
+> 🧲 **PT 专用版（`pt` 分支）**：Transmission 上游固定为 **4.0.5**，默认开启公网 IPv6 监听；与商店版共用 `appname`，二者不并存。发布方式见下方「PT 专用版构建」。
 
 ---
 
@@ -30,6 +32,24 @@
 1. 打开 **应用中心**
 2. 点击左下角 **手动安装**
 3. 选择安装包
+
+---
+
+### PT 专用版构建（`pt` 分支）
+
+- 上游固定为 Transmission **4.0.5**（`manifest` 的 `upstream_version = 4.0.5`）；应用版本使用 `4.1.5-YYYYMMDD`，日期修订号保证高于商店版 `4.1.5-1` 且每次构建递增。
+- 与商店版共用 `appname = Transmission-SeedArk`，**不并存**；安装 PT 版会替换商店版。
+- PT 版默认开启公网 IPv6 监听（`bind-address-ipv6 = "::"`、`lpd-enabled = true`），安装向导与应用设置仍可关闭；已有用户的选择会被保留。
+- 每次构建：在 `pt` 分支更新 `manifest` 的日期修订号并提交，然后打**不可变**版本标签 `pt-v<应用版本>` 并推送，例如：
+
+  ```bash
+  # 先在 manifest 中把版本改为 4.1.5-20261222 并提交到 pt 分支
+  git push origin pt
+  git tag pt-v4.1.5-20261222
+  git push origin pt-v4.1.5-20261222
+  ```
+
+  workflow 会发布版本化 Release（`pt-v4.1.5-20261222`，保留历史包），并同步刷新 `pt-latest` 滚动 Release（只保留最新版本的 fpk）。`pt` 分支才是“最新提交”的指针，不要移动版本标签。
 
 ---
 
@@ -333,7 +353,7 @@ curl -i http://<NAS_IP>:5666/app/Transmission-SeedArk/
 ```
 
 - `--dry-run` 会真的把包上传并解析，输出里的 `packageVerification.status = verified` 才是签名/结构通过；`canUpgrade`、约束检查也一并在里面
-- 安装向导有必填项，CLI 必须带 `--custom-parameters`（`wizard_save_path` 与 `wizard_ipv6_public`，后者默认 `off`），否则会提示改用应用中心界面安装
+- 安装向导有必填项，CLI 必须带 `--custom-parameters`（`wizard_save_path` 与 `wizard_ipv6_public`，后者 PT 版默认 `on`），否则会提示改用应用中心界面安装
 - **同版本覆盖安装会被应用中心拒绝**（实测返回 `code 10236`）：重复测试要么先把版本号 +1（调试包），要么卸载旧版再装（注意 `@appdata/transmission` 会一起删）
 
 
@@ -404,7 +424,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 | 访问地址 | fnOS 桌面图标（统一网关 `/app/Transmission-SeedArk`） |
 | WebUI 服务 | SeedArk 直连 fnOS 统一网关（`Transmission-SeedArk.sock`） |
 | RPC 端口 | 9091 (可在应用设置中修改) |
-| 公网 IPv6 监听 | 默认关闭：IPv6 仅绑定回环 `::1` 且关闭 LPD；可在**应用设置**中主动开启 |
+| 公网 IPv6 监听 | PT 版默认开启：IPv6 绑定 `::` 且开启 LPD；可在**安装向导或应用设置**中关闭 |
 | 架构 | ARM64 (aarch64) / amd64 (x86_64) |
 
 > 📌 **端口修改**：安装或应用设置中可自定义 RPC 端口
@@ -426,21 +446,21 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 
 > 📌 **说明**：通过统一网关访问始终使用固定地址；应用设置中的端口对应 Transmission RPC 服务端口。
 
-### 公网 IPv6 监听（默认关闭）
+### 公网 IPv6 监听（PT 版默认开启）
 
-为满足 fnOS 应用商店上架审核的默认安全要求，Transmission 默认**不监听公网 IPv6**（这也是审核明确要求的默认值）；PT 等确有 IPv6 公网连接/做种需求的用户可在应用设置中主动开启：
+PT 专用版默认**开启公网 IPv6 监听**，便于 PT 站点获得 IPv6 入站 Peer 连接与做种连通性；如不需要，可在安装向导或应用设置中关闭：
 
 | 状态 | `settings.json` 实际值 | 监听行为 |
 |------|------------------------|----------|
-| 关闭（默认） | `"bind-address-ipv6": "::1"`、`"lpd-enabled": false` | IPv6 对等连接 / uTP / DHT 仅绑定本机回环 `::1`，不开放公网 IPv6；LPD 关闭。IPv4 下载/做种、IPv4 DHT/PEX 不受影响 |
-| 开启（用户主动选择） | `"bind-address-ipv6": "::"`、`"lpd-enabled": true` | 所有 IPv6 网卡监听 `51414/TCP`、`51414/UDP`（Peer/uTP/DHT）与 `6771/UDP`（LPD） |
+| 关闭（可选） | `"bind-address-ipv6": "::1"`、`"lpd-enabled": false` | IPv6 对等连接 / uTP / DHT 仅绑定本机回环 `::1`，不开放公网 IPv6；LPD 关闭。IPv4 下载/做种、IPv4 DHT/PEX 不受影响 |
+| 开启（PT 版默认） | `"bind-address-ipv6": "::"`、`"lpd-enabled": true` | 所有 IPv6 网卡监听 `51414/TCP`、`51414/UDP`（Peer/uTP/DHT）与 `6771/UDP`（LPD） |
 
-- 开关在**安装向导**和**系统设置 - 应用 - Transmission - 设置**中均有提供，字段 `wizard_ipv6_public`：`off`（默认，推荐）/ `on`；设置页会回填当前实际状态，并明确提示开启后的安全风险；安装向导已精简为两步（公网 IPv6 监听 + 下载保存目录）
-- PT 等依赖 IPv6 公网连接/做种的用户建议在安装时或安装后开启，以获得 IPv6 入站 Peer 连接
+- 开关在**安装向导**和**系统设置 - 应用 - Transmission - 设置**中均有提供，字段 `wizard_ipv6_public`：`on`（PT 版默认）/ `off`；设置页会回填当前实际状态，并明确提示开启后的安全风险；安装向导已精简为两步（公网 IPv6 监听 + 下载保存目录）
+- PT 等依赖 IPv6 公网连接/做种的用户建议保持开启，以获得 IPv6 入站 Peer 连接
 - 开启后公网 IPv6 可达的主机可以直接连接本服务，请仅在确有 IPv6 公网下载/做种需求时开启，并建议在路由器或防火墙中限制来源地址
-- LPD 的 IPv6 组播套接字在 Transmission 4.1.5 中固定绑定 `::` 的 `6771/UDP`，不受 `bind-address-ipv6` 控制；因此关闭公网 IPv6 监听时会一并关闭 LPD（无法按协议族单独开关）
-- 从没有该开关的旧版本升级/覆盖安装时，会自动一次性迁移为关闭状态；之后在设置页选择「开启」会被保留（迁移标记文件 `${TRIM_PKGVAR}/.ipv6_listen_migrated`）
-- `bind-address-ipv6` 缺失、为空或非法时会被上游回退为「启动时探测到的具体全局 IPv6 地址」（公网监听），因此 `cmd/main` 启动时始终把它修复为 `::1`；同时这也避免了 IPv6 前缀变化后 socket 仍绑旧地址、必须重启应用的问题（transmission#873）
+- LPD 的 IPv6 组播套接字在 Transmission 4.x 中固定绑定 `::` 的 `6771/UDP`，不受 `bind-address-ipv6` 控制；因此关闭公网 IPv6 监听时会一并关闭 LPD（无法按协议族单独开关）
+- 首次安装 PT 版或从没有该开关的旧版本升级时，会按 PT 版默认一次性迁移为开启；之后在设置页的选择会被保留（迁移标记文件 `${TRIM_PKGVAR}/.ipv6_listen_migrated`）
+- `bind-address-ipv6` 缺失、为空或非法时会被上游回退为「启动时探测到的具体全局 IPv6 地址」（公网监听），因此 `cmd/main` 启动时按 PT 版默认修复为 `::` 并开启 LPD；用户显式关闭后则修复为 `::1` 并关闭 LPD。同时这也避免了 IPv6 前缀变化后 socket 仍绑旧地址、必须重启应用的问题（transmission#873）
 
 ---
 
@@ -531,7 +551,7 @@ WebUI 检测到新版本后可以直接在界面里下载 fpk 更新包，再按
 
 | 项目 | 版本 | 用途 | 许可证 |
 |------|------|------|--------|
-| [Transmission](https://github.com/transmission/transmission) | 4.1.4 | BitTorrent 客户端核心 | [GPL-2.0](https://www.gnu.org/licenses/gpl-2.0.html) |
+| [Transmission](https://github.com/transmission/transmission) | 4.0.5 | BitTorrent 客户端核心 | [GPL-2.0](https://www.gnu.org/licenses/gpl-2.0.html) |
 | [SeedArk](https://github.com/sushazhi/SeedArk) | latest | WebUI 管理面板（Go + React 单二进制，内嵌前端，原名 trpanel） | MIT |
 
 > 📌 **许可证说明**：本应用自身代码（生命周期脚本、构建工具、配置）以 [MIT](LICENSE) 许可证发布；包内聚合分发了 **Transmission（GPL-2.0）** 的 `transmission-daemon` 二进制与 **SeedArk（MIT，原名 trpanel）** 的 WebUI。Transmission 对应源代码与构建脚本的获取方式见 [LICENSE](LICENSE) 中的「Source code offer」。

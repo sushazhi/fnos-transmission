@@ -46,7 +46,7 @@ SAVE_PATH="${wizard_save_path:-}"
 # RPC 对外绑定与认证开关（可选，不传则保留用户已有配置）
 RPC_BIND_ADDRESS="${wizard_rpc_bind_address:-}"
 RPC_AUTH_REQUIRED="${wizard_rpc_auth:-}"
-# 公网 IPv6 监听开关（on / off，留空 = 未提交：已有配置保留，全新/未迁移配置按默认 off）
+# 公网 IPv6 监听开关（on / off，留空 = 未提交：已有配置保留，全新/未迁移配置按 PT 版默认 on）
 IPV6_PUBLIC="${wizard_ipv6_public:-}"
 IPV6_MARKER="${DATA_DIR}/.ipv6_listen_migrated"
 
@@ -157,10 +157,10 @@ if auth_required in ("1", "true", "True"):
     cfg["rpc-authentication-required"] = True
 elif auth_required in ("0", "false", "False"):
     cfg["rpc-authentication-required"] = False
-# 公网 IPv6 监听开关（默认关闭）：
+# 公网 IPv6 监听开关（PT 版默认开启）：
 #   关闭 = bind-address-ipv6 "::1"（仅回环）+ lpd-enabled false（LPD 的 IPv6 套接字固定监听 6771/UDP）
 #   开启 = bind-address-ipv6 "::"（所有 IPv6 网卡）+ lpd-enabled true
-# 留空表示本次未提交该字段：已有配置保留用户原有选择；尚未做过默认关闭迁移的老配置按默认关闭。
+# 留空表示本次未提交该字段：已有配置保留用户原有选择；尚未做过迁移的首次配置按 PT 版默认开启。
 if ipv6_public == "on":
     cfg["bind-address-ipv6"] = "::"
     cfg["lpd-enabled"] = True
@@ -168,8 +168,8 @@ elif ipv6_public == "off":
     cfg["bind-address-ipv6"] = "::1"
     cfg["lpd-enabled"] = False
 elif not (marker_path and os.path.exists(marker_path)):
-    cfg["bind-address-ipv6"] = "::1"
-    cfg["lpd-enabled"] = False
+    cfg["bind-address-ipv6"] = "::"
+    cfg["lpd-enabled"] = True
 try:
     with open(config_path, 'w', encoding='utf-8') as f:
         json.dump(cfg, f, indent=4, ensure_ascii=False)
@@ -180,7 +180,7 @@ except Exception as e:
 if marker_path:
     try:
         with open(marker_path, 'w', encoding='utf-8') as f:
-            f.write("migrated to default-off public IPv6 listening\n")
+            f.write("migrated to PT default-on public IPv6 listening\n")
         os.chmod(marker_path, 0o600)
     except Exception as e:
         sys.stderr.write("警告：无法写入 IPv6 迁移标记 %s: %s\n" % (marker_path, e))
@@ -233,8 +233,8 @@ else
     else
         RPC_AUTH_BOOL="false"
     fi
-    # 公网 IPv6 监听默认关闭；仅当用户在向导中显式选择开启时才开放公网 IPv6
-    if [ "$IPV6_PUBLIC" = "on" ]; then
+    # PT 版默认开启公网 IPv6；仅当用户在向导中显式选择关闭时才关闭
+    if [ "$IPV6_PUBLIC" != "off" ]; then
         IPV6_BIND_ADDRESS="::"
         LPD_ENABLED_BOOL="true"
     else
@@ -267,8 +267,8 @@ else
     "utp-enabled": true
 }
 EOF
-    # 标记已应用新版本的 IPv6 策略（默认关闭或用户显式选择），避免 main 启动时误判为老配置
-    printf 'migrated to default-off public IPv6 listening\n' > "$IPV6_MARKER" 2>/dev/null || true
+    # 标记已应用 PT 版的 IPv6 策略（默认开启或用户显式选择），避免 main 启动时误判为首次配置
+    printf 'migrated to PT default-on public IPv6 listening\n' > "$IPV6_MARKER" 2>/dev/null || true
     chmod 600 "$IPV6_MARKER" 2>/dev/null || true
 fi
 

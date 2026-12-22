@@ -277,8 +277,8 @@ PYEOF
 }
 
 normalize_ipv6_bind() {
-    # 公网 IPv6 监听：默认关闭（fnOS 上架审核要求），由应用设置里的
-    # wizard_ipv6_public 开关由用户主动选择开启/关闭。
+    # 公网 IPv6 监听：PT 专用版默认开启，由应用设置里的
+    # wizard_ipv6_public 开关由用户选择开启/关闭。
     #
     # 关闭状态 = "bind-address-ipv6": "::1" 且 "lpd-enabled": false：
     #   1) bind-address-ipv6 为空时，Transmission 4.x 不绑通配 ::，而是绑「启动时探测到的
@@ -288,12 +288,12 @@ normalize_ipv6_bind() {
     #      本机回环，不暴露公网，也不会随地址变化失效；IPv4 监听与 IPv4 DHT/PEX 不受影响。
     #   2) LPD（本地节点发现）在 Transmission 4.1.5 里另开 IPv6 组播套接字，绑定固定为
     #      通配 ::、端口 6771/UDP，不受 bind-address-ipv6 控制；只有 lpd-enabled=false 才能关掉。
-    # 开启状态（仅应用设置显式选择）= "bind-address-ipv6": "::" 且 "lpd-enabled": true。
+    # 开启状态（PT 版默认 / 用户显式选择）= "bind-address-ipv6": "::" 且 "lpd-enabled": true。
     #
-    # 老版本（没有开关时）的配置默认都是 "::" + LPD 开启。用一次性标记文件区分
-    # 「老配置迁移」与「新版本用户显式开启」：标记不存在时强制落为关闭状态并写标记；
-    # 标记存在后尊重 settings.json 里的用户选择，只修复缺失/为空/非法值（这些值会被
-    # 上游回退成公网具体地址）为 ::1，并在 IPv6 仅绑回环时兜底关闭 LPD。
+    # PT 版用一次性标记文件区分「首次使用 / 从无开关旧版升级」与「用户已做过选择」：
+    # 标记不存在时按 PT 默认落为开启状态并写标记；标记存在后尊重 settings.json 里的
+    # 用户选择，只修复缺失/为空/非法值（这些值会被上游回退成公网具体地址），
+    # 默认按 PT 版开启状态修复为 :: + LPD 开启，IPv6 仅绑回环时兜底关闭 LPD。
     if [ ! -f "$CONFIG_DIR" ]; then
         return 0
     fi
@@ -357,20 +357,21 @@ value = cfg.get(KEY)
 value_norm = "" if value is None else str(value).strip()
 
 if not migrated:
-    # 旧版本升级/覆盖安装：此前没有「公网 IPv6 监听」开关，不存在用户的主动选择，按默认关闭处理
-    if value_norm != LOOPBACK or cfg.get(LPD_KEY) is not False:
-        cfg[KEY] = LOOPBACK
-        cfg[LPD_KEY] = False
+    # 首次使用 PT 版（含从没有该开关的旧版升级）：按 PT 默认开启处理
+    if value_norm != PUBLIC_WILDCARD or cfg.get(LPD_KEY) is not True:
+        cfg[KEY] = PUBLIC_WILDCARD
+        cfg[LPD_KEY] = True
         changed = True
-        notes.append("已默认关闭公网 IPv6 监听：%s=%s，%s=false（不监听 51414/TCP、51414/UDP、6771/UDP 的公网 IPv6）" % (KEY, LOOPBACK, LPD_KEY))
+        notes.append("已默认开启公网 IPv6 监听：%s=%s，%s=true（51414/TCP、51414/UDP、6771/UDP 监听公网 IPv6）" % (KEY, PUBLIC_WILDCARD, LPD_KEY))
 else:
     addr = parse_addr(value_norm)
     if value_norm == "" or addr is None or addr.version != 6:
         # 缺失、空串、非法值（含 IPv4 写法）都会被上游当成“未指定”并回退到启动时探测到的全局 IPv6 地址
-        cfg[KEY] = LOOPBACK
+        cfg[KEY] = PUBLIC_WILDCARD
+        cfg[LPD_KEY] = True
         changed = True
-        addr = parse_addr(LOOPBACK)
-        notes.append("%s 缺失/为空或无效（%r），已回退为 %s（仅回环，关闭公网 IPv6 监听）" % (KEY, value, LOOPBACK))
+        addr = parse_addr(PUBLIC_WILDCARD)
+        notes.append("%s 缺失/为空或无效（%r），已按 PT 版默认回退为 %s（公网 IPv6 监听）" % (KEY, value, PUBLIC_WILDCARD))
     if addr.is_loopback:
         # 未绑公网 IPv6 时不允许 LPD 单独打开公网 IPv6 的 6771/UDP
         if cfg.get(LPD_KEY) is not False:
@@ -406,7 +407,7 @@ if changed:
 if not migrated:
     try:
         with open(marker_path, 'w', encoding='utf-8') as f:
-            f.write("migrated to default-off public IPv6 listening\n")
+            f.write("migrated to PT default-on public IPv6 listening\n")
         os.chmod(marker_path, 0o600)
         chown_owner(marker_path)
     except Exception as e:
@@ -663,12 +664,12 @@ PYEOF
     "incomplete-dir-enabled": false,
     "dht-enabled": true,
     "pex-enabled": true,
-    "lpd-enabled": false,
+    "lpd-enabled": true,
     "encryption": 1,
     "peer-limit-global": 200,
     "peer-port": 51414,
     "peer-port-random-on-start": false,
-    "bind-address-ipv6": "::1",
+    "bind-address-ipv6": "::",
     "rpc-enabled": true,
     "rpc-authentication-required": false,
     "rpc-bind-address": "127.0.0.1",
@@ -709,7 +710,7 @@ EOF
     write_rpc_secret
 
     # 应用公网 IPv6 监听策略（daemon 未运行时才改配置文件，避免与运行中的 daemon 回写冲突）：
-    # 默认关闭（IPv6 仅回环 ::1 + LPD 关闭）；老配置一次性迁移；用户显式开启则保留
+    # PT 版默认开启（IPv6 通配 :: + LPD 开启）；首次/老配置一次性迁移；用户显式关闭则保留
     normalize_ipv6_bind
 
     # 启动transmission-daemon
@@ -868,7 +869,7 @@ case "$1" in
         exit $?
         ;;
     fix_ipv6_bind)
-        # 供安装/升级/配置回调复用：落地公网 IPv6 监听默认关闭策略（详见 normalize_ipv6_bind 注释）
+        # 供安装/升级/配置回调复用：落地 PT 版公网 IPv6 监听默认开启策略（详见 normalize_ipv6_bind 注释）
         normalize_ipv6_bind
         exit $?
         ;;

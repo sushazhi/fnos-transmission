@@ -20,8 +20,8 @@ CONFIG_DIR="${TRIM_PKGVAR}/settings.json"
 CURRENT_USERNAME="transmission"
 CURRENT_SAVE_PATH="/vol1/@appshare/transmission/downloads/"
 CURRENT_PORT="9091"
-# 公网 IPv6 监听：off（默认关闭）/ on（用户主动开启）；由 settings.json 实际状态回填
-CURRENT_IPV6_PUBLIC="off"
+# 公网 IPv6 监听：on（PT 版默认开启）/ off（用户显式关闭）；由 settings.json 实际状态回填
+CURRENT_IPV6_PUBLIC="on"
 
 if [ -f "$CONFIG_DIR" ]; then
     echo "配置文件已存在: $CONFIG_DIR"
@@ -71,7 +71,7 @@ import ipaddress, json, sys
 try:
     cfg = json.load(open(sys.argv[1], encoding='utf-8'))
 except Exception:
-    print("off")
+    print("on")
     raise SystemExit(0)
 value = "" if cfg.get("bind-address-ipv6") is None else str(cfg.get("bind-address-ipv6")).strip()
 is_loopback = False

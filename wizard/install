@@ -1,6 +1,6 @@
 [
   {
-    "stepTitle": "🚀 公网 IPv6 监听",
+    "stepTitle": "🚀 公网 IPv6 监听（PT 版默认开启）",
     "items": [
       {
         "type": "tips",
@@ -8,16 +8,16 @@
       },
       {
         "type": "tips",
-        "helpText": "🛡️ <b>默认关闭：</b>按 fnOS 应用商店上架审核要求，默认关闭公网 IPv6 监听，避免 51414/TCP、51414/UDP、6771/UDP 端口直接暴露在公网 IPv6。关闭时 IPv6 仅绑定本机回环地址 ::1 并关闭 LPD，IPv4 下载/做种不受影响"
+        "helpText": "🧲 <b>PT 专用版：</b>默认开启公网 IPv6 监听（bind-address-ipv6=::、lpd-enabled=true），便于 PT 站点获得 IPv6 入站 Peer 连接与做种连通性；可在此关闭，安装后也可在应用设置中修改"
       },
       {
         "type": "radio",
         "field": "wizard_ipv6_public",
         "label": "公网 IPv6 监听",
-        "initValue": "off",
+        "initValue": "on",
         "options": [
-          { "label": "关闭（默认，推荐）- 符合商店审核默认安全要求", "value": "off" },
-          { "label": "开启 - 允许公网 IPv6 监听（PT 等需要 IPv6 公网连接时选择，有安全风险）", "value": "on" }
+          { "label": "关闭 - 仅 IPv6 回环 ::1 并关闭 LPD（IPv4 不受影响）", "value": "off" },
+          { "label": "开启（PT 版默认）- 允许公网 IPv6 监听（有安全风险）", "value": "on" }
         ],
         "rules": [
           { "required": true, "message": "请选择是否开启公网 IPv6 监听" }
@@ -25,7 +25,7 @@
       },
       {
         "type": "tips",
-        "helpText": "🎯 <b>PT 用户建议开启：</b>PT 站点或种子通常支持 IPv6，开启后可获得 IPv6 入站 Peer 连接，做种与下载连通性更好（IPv6-only 站点必须开启）。默认关闭仅为满足商店审核的默认安全要求，不影响您按需主动开启"
+        "helpText": "🎯 <b>PT 场景说明：</b>PT 站点或种子通常支持 IPv6，开启后可获得 IPv6 入站 Peer 连接，做种与下载连通性更好（IPv6-only 站点必须开启）。PT 版默认开启，如不需要可随时关闭"
       },
       {
         "type": "tips",
