@@ -914,7 +914,13 @@ def main():
     log(f"App version: {app_version}", "cyan")
 
     # 多段版本号：fnpack 1.3.x 只收三段，先按三段打包、打包后写回完整版本
-    packaged_fnpk_version, need_version_rewrite = fnpack_manifest_version(app_version)
+    # fnpack 1.2.x accepts multi-segment versions natively (no post-pack rewrite);
+    # fnpack 1.3.x only accepts x.y.z[-N], so pack as three segments and rewrite after.
+    fnpack_version = get_fnpack_version()
+    if fnpack_version.startswith("1.2."):
+        packaged_fnpk_version, need_version_rewrite = app_version, False
+    else:
+        packaged_fnpk_version, need_version_rewrite = fnpack_manifest_version(app_version)
     if packaged_fnpk_version is None:
         # 例如 4.1.4.1.10-2：split_app_version 放过了，但 fnpack_manifest_version 两段正则
         # 之间掉空返回 None。不拦的话会写出 `version = None`，fnpack 报 Invalid version "None"，
@@ -1120,7 +1126,6 @@ def main():
 
     # [5/5] 构建 fpk
     log("[5/5] Building package...", "yellow")
-    fnpack_version = get_fnpack_version()
     fnpack_url = get_fnpack_url()
     fnpack_name = fnpack_url.rsplit("/", 1)[-1]
     log(f"  fnpack {fnpack_version} ({fnpack_name})", "gray")
