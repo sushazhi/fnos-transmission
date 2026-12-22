@@ -433,6 +433,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Read app and upstream versions
+        id: meta
+        run: |
+          APP_VERSION=$(grep "^version = " manifest | cut -d' ' -f3)
+          UPSTREAM_VERSION=$(grep "^upstream_version = " manifest | cut -d' ' -f3)
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "upstream_version=${UPSTREAM_VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Download built packages
         uses: actions/download-artifact@v7
         with:
@@ -445,13 +456,15 @@ jobs:
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          UPSTREAM_VERSION: ${{ steps.meta.outputs.upstream_version }}
         run: |
           set -euo pipefail
-          VERSION="${REF_NAME#pt-v}"
-          echo "PT latest -> ${VERSION}"
+          TAG_VERSION="${REF_NAME#pt-v}"
+          echo "PT latest -> tag=${TAG_VERSION}, app=${APP_VERSION}, upstream=${UPSTREAM_VERSION}"
           find dist -maxdepth 3 -type f -print
 
-          NOTES="PT 专用版滚动下载入口，当前版本 ${VERSION}。历史版本见版本化 Release。"
+          NOTES="PT 专用版滚动下载入口，当前应用版本 ${APP_VERSION}（Transmission 上游 ${UPSTREAM_VERSION}），标签 ${REF_NAME}。历史版本见版本化 Release。"
           if ! gh release view pt-latest --repo "$REPO" >/dev/null 2>&1; then
             gh release create pt-latest --repo "$REPO" --target "$SHA" \
               --title "PT 专用版（滚动最新）" --prerelease --notes "$NOTES"
@@ -461,7 +474,7 @@ jobs:
           gh release upload pt-latest dist/*/*.fpk dist/*/*.sha256sum --clobber --repo "$REPO"
           for name in $(gh release view pt-latest --repo "$REPO" --json assets --jq '.assets[].name'); do
             case "$name" in
-              *-"$VERSION"-*) ;;
+              *-"$APP_VERSION"-*) ;;
               *) gh release delete-asset pt-latest "$name" --yes --repo "$REPO" || true ;;
             esac
           done
