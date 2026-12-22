@@ -87,7 +87,7 @@ jobs:
           set -eux
           OUT=/w/out
           mkdir -p "$OUT"
-          apk add --no-cache build-base cmake ninja pkgconfig linux-headers tar xz gzip curl git file \
+          apk add --no-cache build-base cmake ninja pkgconfig linux-headers gettext-dev tar xz gzip curl git file \
             curl-dev curl-static libevent-dev libevent-static openssl-dev zlib-dev c-ares-dev \
             openssl-libs-static zlib-static nghttp2-static brotli-static zstd-static \
             libpsl-static libidn2-static libunistring-static
