@@ -438,7 +438,6 @@ jobs:
         with:
           pattern: transmission-*
           path: dist
-          merge-multiple: true
 
       - name: Update rolling PT release
         env:
@@ -450,7 +449,7 @@ jobs:
           set -euo pipefail
           VERSION="${REF_NAME#pt-v}"
           echo "PT latest -> ${VERSION}"
-          ls -la dist
+          find dist -maxdepth 3 -type f -print
 
           NOTES="PT 专用版滚动下载入口，当前版本 ${VERSION}。历史版本见版本化 Release。"
           if ! gh release view pt-latest --repo "$REPO" >/dev/null 2>&1; then
@@ -459,7 +458,7 @@ jobs:
           fi
 
           # 先上传新资产，再清理旧版本资产，避免上传失败时把可用包删空。
-          gh release upload pt-latest dist/*.fpk dist/*.sha256sum --clobber --repo "$REPO"
+          gh release upload pt-latest dist/*/*.fpk dist/*/*.sha256sum --clobber --repo "$REPO"
           for name in $(gh release view pt-latest --repo "$REPO" --json assets --jq '.assets[].name'); do
             case "$name" in
               *-"$VERSION"-*) ;;
