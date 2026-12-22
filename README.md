@@ -40,16 +40,16 @@
 - 上游固定为 Transmission **4.0.5**（`manifest` 的 `upstream_version = 4.0.5`）；应用版本使用 `4.1.5-YYYYMMDD`，日期修订号保证高于商店版 `4.1.5-1` 且每次构建递增。
 - 与商店版共用 `appname = Transmission-SeedArk`，**不并存**；安装 PT 版会替换商店版。
 - PT 版默认开启公网 IPv6 监听（`bind-address-ipv6 = "::"`、`lpd-enabled = true`），安装向导与应用设置仍可关闭；已有用户的选择会被保留。
-- 每次构建：在 `pt` 分支更新 `manifest` 的日期修订号并提交，然后打**不可变**版本标签 `pt-v<应用版本>` 并推送，例如：
+- 每次构建：在 `pt` 分支更新 `manifest` 的日期修订号并提交，然后打**不可变**版本标签 `pt-v<Transmission 上游版本>-<YYYYMMDD>` 并推送（标签体现上游 4.0.5，包内应用版本仍用 `4.1.5-YYYYMMDD` 以覆盖商店版）。例如：
 
   ```bash
   # 先在 manifest 中把版本改为 4.1.5-20261222 并提交到 pt 分支
   git push origin pt
-  git tag pt-v4.1.5-20261222
-  git push origin pt-v4.1.5-20261222
+  git tag pt-v4.0.5-20261222
+  git push origin pt-v4.0.5-20261222
   ```
 
-  workflow 会发布版本化 Release（`pt-v4.1.5-20261222`，保留历史包），并同步刷新 `pt-latest` 滚动 Release（只保留最新版本的 fpk）。`pt` 分支才是“最新提交”的指针，不要移动版本标签。
+  workflow 会发布版本化 Release（`pt-v4.0.5-20261222`，保留历史包），并同步刷新 `pt-latest` 滚动 Release（只保留最新版本的 fpk）。`pt` 分支才是“最新提交”的指针，不要移动版本标签。
 
 ---
 
