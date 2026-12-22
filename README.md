@@ -37,19 +37,16 @@
 
 ### PT 专用版构建（`pt` 分支）
 
-- 上游固定为 Transmission **4.0.5**（`manifest` 的 `upstream_version = 4.0.5`）；应用版本使用 `4.1.5-<递增修订号>`（当前 `4.1.5-2`），保证高于商店版 `4.1.5-1` 且每次构建递增。fnpack 的修订号最多 6 位数字，不能直接把 `YYYYMMDD` 写进版本号。
-- 与商店版共用 `appname = Transmission-SeedArk`，**不并存**；安装 PT 版会替换商店版。
+- 版本号与 Transmission 上游一致：`manifest` 的 `version = 4.0.5`、`upstream_version = 4.0.5`，发布标签为 `v4.0.5`。
+- 与商店版共用 `appname = Transmission-SeedArk`，**不并存**；安装 PT 版会替换商店版。`4.0.5` 低于商店版 `4.1.5-1`，fnOS 不会把 PT 版当作商店版的升级，需先卸载商店版再安装 PT 版。
 - PT 版默认开启公网 IPv6 监听（`bind-address-ipv6 = "::"`、`lpd-enabled = true`），安装向导与应用设置仍可关闭；已有用户的选择会被保留。
-- 每次构建：在 `pt` 分支把 `manifest` 的修订号 +1 并提交，然后打**不可变**版本标签 `pt-v<Transmission 上游版本>-<YYYYMMDD>` 并推送（标签体现上游 4.0.5 与构建日期，包内应用版本用递增的 `4.1.5-N` 以覆盖商店版）。例如：
+- 每次构建：把 `pt` 分支更新到最新提交，然后将 `v4.0.5` 标签移到该提交并强制推送（或直接重新运行 `v4.0.5` 的 workflow）。因为版本号固定为 `4.0.5`，fnOS 不会把重打包识别为新版本，发布时只能覆盖 Release 中同名的 fpk，已安装用户需要覆盖安装/重装；若以后要按版本升级，再改用 `4.0.5-N` 递增修订号。
 
   ```bash
-  # 先在 manifest 中把版本改为 4.1.5-2 并提交到 pt 分支
   git push origin pt
-  git tag pt-v4.0.5-20261222
-  git push origin pt-v4.0.5-20261222
+  git tag -f v4.0.5
+  git push --force origin v4.0.5
   ```
-
-  workflow 会发布版本化 Release（`pt-v4.0.5-20261222`，保留历史包），并同步刷新 `pt-latest` 滚动 Release（只保留最新版本的 fpk）。`pt` 分支才是“最新提交”的指针，不要移动版本标签。
 
 ---
 
