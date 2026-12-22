@@ -64,6 +64,7 @@ TAGS_API = "https://api.github.com/repos/%s/tags?per_page=100" % UPSTREAM_REPO
 SEEDARK_REPO = "sushazhi/SeedArk"
 SEEDARK_RELEASES_LATEST_API = "https://api.github.com/repos/%s/releases/latest" % SEEDARK_REPO
 SEEDARK_TAGS_API = "https://api.github.com/repos/%s/tags?per_page=100" % SEEDARK_REPO
+SEEDARK_CHANGELOG_URL = "https://raw.githubusercontent.com/%s/v%%s/CHANGELOG.md" % SEEDARK_REPO
 
 # 上游 tag 形态：4.1.3 / v4.1.3。带后缀的（4.1.4-beta.1）一律不认 ——
 # 自动流水线只跟正式版本，预发布要不要跟由人决定。
@@ -124,6 +125,16 @@ def api_get(url, token=None):
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
+
+
+def api_get_text(url, token=None):
+    """抓取纯文本（SeedArk 的 CHANGELOG.md）。"""
+    headers = {"User-Agent": "fnos-transmission-check-upstream"}
+    if token:
+        headers["Authorization"] = "Bearer %s" % token
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode("utf-8", errors="replace")
 
 
 def upstream_latest(token):
@@ -192,6 +203,81 @@ def seedark_latest(token):
         errors.append("SeedArk tags 读取失败: %s" % e)
 
     raise RuntimeError("; ".join(errors))
+
+
+def seedark_changelog_items(version, token=None):
+    """取 SeedArk 新版本更新日志里的主要条目，失败时返回空列表。
+
+    读不到 CHANGELOG 不能阻塞发版：退回 `make_changelog_entry` 的通用描述。
+    """
+    url = SEEDARK_CHANGELOG_URL % ver_str(version)
+    try:
+        text = api_get_text(url, token)
+    except Exception as e:
+        log(" 警告: 读取 SeedArk CHANGELOG 失败: %s（更新日志退回通用描述）" % e)
+        return []
+    items = select_seedark_changelog_items(text, version)
+    if not items:
+        log(" 警告: SeedArk CHANGELOG 里没有可用的 v%s 条目，退回通用描述" % ver_str(version))
+    return items
+
+
+def _changelog_section(text, version):
+    """从 CHANGELOG.md 里切出 `## [vX.Y.Z] ...` 这一节（不含标题行）。"""
+    target = re.escape(ver_str(version))
+    m = re.search(r"(?ms)^## \[v?%s\][^\n]*\n(.*?)(?=^## \[|\Z)" % target, text)
+    return m.group(1) if m else ""
+
+
+def _changelog_bullets(section, heading):
+    m = re.search(r"(?ms)^### %s\s*\n(.*?)(?=^### |\Z)" % re.escape(heading), section)
+    if not m:
+        return []
+    return [line[2:].strip() for line in m.group(1).splitlines()
+            if line.startswith("- ") and line[2:].strip()]
+
+
+def _dedupe(items):
+    seen, out = set(), []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def select_seedark_changelog_items(text, version, limit=4):
+    """从 SeedArk CHANGELOG.md 挑主要条目写进本包更新日志。
+
+    "主要" 的口径（避免把上游几十条细节原样搬过来）：
+      1. 只看目标版本那一节，忽略其它版本与 [未发布]；
+      2. 只取「新增 / 修复」，忽略「优化」这类细节；
+      3. qBittorrent 专属条目与本包（Transmission）无关，直接过滤；
+      4. 新增：保留第一条总述，再补一条入口/页面级条目（顶栏、快捷入口等）；
+      5. 修复：优先 Tracker / 告警 / 失败 / 错误相关，最多两条；
+      6. 总计不超过 limit 条。
+    """
+    section = _changelog_section(text, version)
+    if not section:
+        return []
+
+    added = [x for x in _changelog_bullets(section, "新增")
+             if not re.search(r"qBittorrent", x, re.I)]
+    fixed = [x for x in _changelog_bullets(section, "修复")
+             if not re.search(r"qBittorrent", x, re.I)]
+
+    picked = added[:1]
+    for item in added[1:]:
+        if re.search(r"顶栏|快捷入口|通知中心|系统日志页|导航|页面", item):
+            picked.append(item)
+    picked = _dedupe(picked)[:2]
+
+    fix_priority = [x for x in fixed if re.search(r"Tracker|告警|失败|误判|错误", x, re.I)]
+    fix_rest = [x for x in fixed if x not in fix_priority]
+    for item in _dedupe(fix_priority + fix_rest)[:2]:
+        picked.append(item if item.startswith("修复") else "修复 " + item)
+
+    return _dedupe(picked)[:limit]
 
 
 def read_text(path):
@@ -329,14 +415,18 @@ def split_changelog(value):
 
 
 def make_changelog_entry(app_version, upstream_version, is_new_upstream,
-                         seedark_version=None, is_new_seedark=False):
+                         seedark_version=None, is_new_seedark=False,
+                         seedark_items=None):
     items = []
     if is_new_upstream:
         items.append(
             "Transmission 上游升级到 %s：transmission-daemon 于 Alpine 容器内 musl 全静态"
             "编译，CI 自动重建 arm64/amd64 双架构" % upstream_version)
     if is_new_seedark:
-        items.append("同步上游 SeedArk %s 更新" % seedark_version)
+        if seedark_items:
+            items.extend(seedark_items)
+        else:
+            items.append("同步上游 SeedArk %s 更新" % seedark_version)
     if is_new_upstream and not is_new_seedark:
         if seedark_version:
             items.append("WebUI 面板（SeedArk）构建时自动取最新 release（当前 %s）"
@@ -369,7 +459,7 @@ def join_changelog(head, entries):
 
 
 def bump_manifest(text, app_version, upstream_version, is_new_upstream,
-                  seedark_version=None, is_new_seedark=False):
+                  seedark_version=None, is_new_seedark=False, seedark_items=None):
     cur = manifest_version(text)
 
     # 末尾的 \r 不算值的一部分：CRLF 检出时 (?m)$ 匹配在 \n 前，而 `.` 会吃掉 \r，
@@ -403,7 +493,8 @@ def bump_manifest(text, app_version, upstream_version, is_new_upstream,
 
     entry = make_changelog_entry(app_version, upstream_version, is_new_upstream,
                                  seedark_version=seedark_version,
-                                 is_new_seedark=is_new_seedark)
+                                 is_new_seedark=is_new_seedark,
+                                 seedark_items=seedark_items)
     # 只保留最新版本：本次这一条放在最前，manifest 里原有的旧版本条目全部丢弃。
     # 不累加 —— 否则 changelog 会随每次发版单调变长，而它同时是 Release notes 的来源。
     value = join_changelog(head, [entry])
@@ -605,6 +696,10 @@ def main():
         % (target_tr, target_sk, app_version, tag))
     log(" 说明      : %s" % reason)
 
+    # SeedArk 有新版本时顺手抓它的更新日志，挑主要条目写进本包 changelog。
+    # 抓取失败不阻塞发版：make_changelog_entry 会退回通用描述。
+    seedark_items = seedark_changelog_items(latest_sk, token) if seedark_newer else []
+
     # update = 「上游确实有更新（或 --force）」，无论哪种模式都如实反映事实。
     # applied = 「这次真的改了文件」；--detect 是本地干跑，永远为 false。
     # 分开两个输出是为了让 `--detect` 的调用方既能知道「有更新」，
@@ -639,7 +734,8 @@ def main():
     log("[1/4] 改 manifest（version + changelog）...")
     new_manifest, changed = bump_manifest(
         manifest_text, app_version, target_tr, newer,
-        seedark_version=target_sk, is_new_seedark=seedark_newer)
+        seedark_version=target_sk, is_new_seedark=seedark_newer,
+        seedark_items=seedark_items)
 
     log("[2/4] 同步 README 的版本标注 ...")
     # 无论这次是不是新上游都对齐一遍：rewrite_readme 只把标注改成「目标上游版本」，

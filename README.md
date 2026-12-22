@@ -131,7 +131,7 @@ python build.py --list-versions
 
 - 上游版本线高于当前前三段 → 用上游版本 + `-1`（上游 `4.1.5` → `4.1.5-1`，上游 `4.2.0` → `4.2.0-1`）
 - 其余情况（上游没变，或这条线已经发过）→ 前三段不动，修订号 +1（`4.1.4-1` → `4.1.4-2`）
-- **SeedArk 上游有新版本**（Transmission 没变）→ 版本号最后一位 +1（修订号 +1，如 `4.1.5-0` → `4.1.5-1`），`changelog` 写入「同步上游 SeedArk &lt;版本&gt; 更新」，并把 `seedark_version` 更新为新版本
+- **SeedArk 上游有新版本**（Transmission 没变）→ 版本号最后一位 +1（修订号 +1，如 `4.1.5-0` → `4.1.5-1`），从 SeedArk 新版本的 `CHANGELOG.md` 挑主要条目（新增 / 修复，过滤 qBittorrent 专属与「优化」细节）写入 `changelog`，并把 `seedark_version` 更新为新版本；抓取失败时退回「同步上游 SeedArk &lt;版本&gt; 更新」
 
 历史五段版本 `4.1.4.1.9` 只有前三段更高的号才越得过去，所以 `4.1.4-x` 更新不到它——这批设备要等上游出新版本后走 `4.1.5-1`（见上一节末尾）。
 
@@ -371,7 +371,7 @@ GitHub Actions（`.github/workflows/build-and-release.yml`）自动为 **arm64**
 | 上游情况 | 动作 |
 |----------|------|
 | **Transmission 有新版本** | 改 `manifest`（`version` = `x.y.z-N`、`upstream_version` = 上游版本，`changelog` **只保留最新版本这一条**）与 README 版本标注 → 提交 `main` → 打 tag `v<版本>` → 派发 `build-and-release.yml` 构建并发布 |
-| **仅 SeedArk 有新版本** | `manifest` 的 `version` 最后一位 +1（修订号 +1，如 `4.1.5-0` → `4.1.5-1`）、`seedark_version` = 新版本，`changelog` 写入「同步上游 SeedArk <版本> 更新」→ 提交 `main` → 打 tag → 派发构建并发布 |
+| **仅 SeedArk 有新版本** | `manifest` 的 `version` 最后一位 +1（修订号 +1，如 `4.1.5-0` → `4.1.5-1`）、`seedark_version` = 新版本，从 SeedArk CHANGELOG 挑主要条目写入 `changelog`（失败时退回通用描述）→ 提交 `main` → 打 tag → 派发构建并发布 |
 | **两个上游都有新版本** | 版本号按 Transmission 规则确定（上游版本线更高则用该线第一个号，否则修订号 +1），同时更新 `upstream_version`、`seedark_version`，`changelog` 写入两条更新说明 → 提交、打 tag、派发构建 |
 | **无新版本** | 不改任何文件、不提交、不打 tag、不构建，直接跳过 |
 

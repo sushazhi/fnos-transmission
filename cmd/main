@@ -64,6 +64,13 @@ MCP_PORT="${MCP_PORT:-9094}"
 # daemon RPC 端口（内部值，不暴露给用户；manager 通过 SA_URL 连接此端口）
 WEBUI_PORT="9091"
 
+# transmission-daemon 是 Alpine musl 静态产物，内置 libcurl 默认只认 Alpine 的
+# /etc/ssl/cert.pem；fnOS（Debian 系）的 CA 证书在 /etc/ssl/certs/ca-certificates.crt。
+# 不显式指定会在 fnOS 上加载不到根证书，导致所有 HTTPS tracker 报 Could not connect to tracker。
+if [ -z "${CURL_CA_BUNDLE:-}" ] && [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    export CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+fi
+
 
 # 写入错误日志并退出
 #
