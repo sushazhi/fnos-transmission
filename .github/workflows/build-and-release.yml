@@ -22,7 +22,7 @@ on:
         required: false
         default: false
   push:
-    tags: ['v*', 'pt-v*']
+    tags: ['v*']
 
 permissions:
   contents: write
@@ -397,7 +397,7 @@ jobs:
           EOF
 
       - name: Publish Release with Changelog
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/pt-v')
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           # Read changelog from manifest
           CHANGELOG_RAW=$(grep "changelog" manifest | sed 's/.*changelog\s*=\s*//')
@@ -419,63 +419,7 @@ jobs:
 
           # Upload package (with clobber in case another job raced us)
           gh release upload "$RELEASE_TAG" "${PACKAGE}" --clobber || true
+          # 同一 tag 下 daemon 上传可能先创建了空 notes 的 Release，这里统一刷新说明
+          gh release edit "$RELEASE_TAG" --notes "$CHANGELOG" || true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # PT 专用版：每次版本化构建成功后，同步刷新 pt-latest 滚动 Release，
-  # 只保留最新版本的 fpk；历史版本仍保存在各自的 pt-v* Release 中。
-  pt-latest:
-    name: Publish PT rolling latest
-    if: startsWith(github.ref, 'refs/tags/pt-v')
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Read app and upstream versions
-        id: meta
-        run: |
-          APP_VERSION=$(grep "^version = " manifest | cut -d' ' -f3)
-          UPSTREAM_VERSION=$(grep "^upstream_version = " manifest | cut -d' ' -f3)
-          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "upstream_version=${UPSTREAM_VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Download built packages
-        uses: actions/download-artifact@v7
-        with:
-          pattern: transmission-*
-          path: dist
-
-      - name: Update rolling PT release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-          APP_VERSION: ${{ steps.meta.outputs.app_version }}
-          UPSTREAM_VERSION: ${{ steps.meta.outputs.upstream_version }}
-        run: |
-          set -euo pipefail
-          TAG_VERSION="${REF_NAME#pt-v}"
-          echo "PT latest -> tag=${TAG_VERSION}, app=${APP_VERSION}, upstream=${UPSTREAM_VERSION}"
-          find dist -maxdepth 3 -type f -print
-
-          NOTES="PT 专用版滚动下载入口，当前应用版本 ${APP_VERSION}（Transmission 上游 ${UPSTREAM_VERSION}），标签 ${REF_NAME}。历史版本见版本化 Release。"
-          if ! gh release view pt-latest --repo "$REPO" >/dev/null 2>&1; then
-            gh release create pt-latest --repo "$REPO" --target "$SHA" \
-              --title "PT 专用版（滚动最新）" --prerelease --notes "$NOTES"
-          fi
-
-          # 先上传新资产，再清理旧版本资产，避免上传失败时把可用包删空。
-          gh release upload pt-latest dist/*/*.fpk dist/*/*.sha256sum --clobber --repo "$REPO"
-          for name in $(gh release view pt-latest --repo "$REPO" --json assets --jq '.assets[].name'); do
-            case "$name" in
-              *-"$APP_VERSION"-*) ;;
-              *) gh release delete-asset pt-latest "$name" --yes --repo "$REPO" || true ;;
-            esac
-          done
-          gh release edit pt-latest --repo "$REPO" --notes "$NOTES"
