@@ -25,6 +25,28 @@ resolve_bin_dir() {
 }
 BIN_DIR="$(resolve_bin_dir)"
 
+# 应用实际运行用户（run-as=package 时为 fnOS 为该应用创建的专用账号，默认等于 appname）。
+resolve_app_user() {
+    local cand
+    if [ -n "${TRIM_USERNAME:-}" ] && id -u "$TRIM_USERNAME" >/dev/null 2>&1; then
+        echo "$TRIM_USERNAME"
+        return 0
+    fi
+    for cand in "${TRIM_APPNAME:-Transmission-SeedArk}" "Transmission-SeedArk"; do
+        if id -u "$cand" >/dev/null 2>&1; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+if APP_USER="$(resolve_app_user)"; then
+    APP_GROUP="$(id -gn "$APP_USER" 2>/dev/null || echo "$APP_USER")"
+else
+    APP_USER="$(id -un 2>/dev/null || echo package)"
+    APP_GROUP="$(id -gn "$APP_USER" 2>/dev/null || echo "$APP_USER")"
+fi
+
 # 写入错误日志并退出
 ERROR_LOG="${TRIM_TEMP_LOGFILE:-/tmp/${APP_NAME}_error.log}"
 error_exit() {
@@ -165,7 +187,7 @@ if [ "$BACKUP_EXISTS" = true ]; then
     #   .rpc_secret 一直是明文；settings.json 在 daemon 重新 hash 之前、
     #   或被 main 的 write_rpc_secret 回写之后也是明文。
     # 两者都必须 0600，所以下面的 644 循环要把它们一起排除掉。
-    chown -R package:package "$DATA_DIR" 2>/dev/null || true
+    chown -R "$APP_USER:$APP_GROUP" "$DATA_DIR" 2>/dev/null || true
     chmod 755 "$DATA_DIR" 2>/dev/null || true
     find "$DATA_DIR" -type d -exec chmod 755 {} \; 2>/dev/null || true
     find "$DATA_DIR" -type f ! -name '.rpc_secret' ! -name 'settings.json' -exec chmod 644 {} \; 2>/dev/null || true
@@ -174,7 +196,7 @@ if [ "$BACKUP_EXISTS" = true ]; then
 
     # 确保临时目录权限正确（700：pid 文件在此目录，世界可写可被预置软链/伪造 pid）
     if [ -n "$TRIM_PKGTMP" ]; then
-        chown -R package:package "$TRIM_PKGTMP" 2>/dev/null || true
+        chown -R "$APP_USER:$APP_GROUP" "$TRIM_PKGTMP" 2>/dev/null || true
         chmod 700 "$TRIM_PKGTMP" 2>/dev/null || true
     fi
 else
@@ -191,7 +213,7 @@ else
     if [ "$CONFIG_EXISTS" = true ]; then
         echo "发现现有数据，使用当前数据"
         # 修复数据目录权限（确保可写；.rpc_secret 与 settings.json 单独 0600，见上面的说明）
-        chown -R package:package "$DATA_DIR" 2>/dev/null || true
+        chown -R "$APP_USER:$APP_GROUP" "$DATA_DIR" 2>/dev/null || true
         chmod 755 "$DATA_DIR" 2>/dev/null || true
         find "$DATA_DIR" -type d -exec chmod 755 {} \; 2>/dev/null || true
         find "$DATA_DIR" -type f ! -name '.rpc_secret' ! -name 'settings.json' -exec chmod 644 {} \; 2>/dev/null || true
@@ -221,6 +243,22 @@ except Exception as e:
     sys.stderr.write("补全 RPC 配置失败 %s: %s\n" % (config_path, e))
     sys.exit(1)
 PYEOF
+fi
+
+# 应用自己的共享目录（@appshare/transmission）：包名从 transmission 改为
+# Transmission-SeedArk 后运行账号也换了，旧下载目录/子目录的属主可能仍是旧账号，
+# 新账号即使被 data-share 授权也写不进旧子目录（日志里就是「下载目录没有读写权限」
+# + open-files.cc Permission denied）。这里只对应用自己的共享目录递归修正属主；
+# 用户个人目录/其它共享目录一律不碰（需用户在应用设置里重新授权）。
+if [ -f "$CONFIG_DIR" ]; then
+    SAVE_PATH=$(grep -o '"download-dir"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_DIR" 2>/dev/null | head -1 | sed 's/.*:[[:space:]]*"\([^"]*\)".*/\1/')
+    case "$SAVE_PATH" in
+        /vol[0-9]*/@appshare/transmission|/vol[0-9]*/@appshare/transmission/*)
+            if [ -d "$SAVE_PATH" ]; then
+                chown -R "$APP_USER:$APP_GROUP" "$SAVE_PATH" 2>/dev/null || true
+            fi
+            ;;
+    esac
 fi
 
 # 启动服务
@@ -259,7 +297,7 @@ if [ $EXIT_CODE -eq 0 ]; then
     echo "Transmission 升级成功完成！"
     echo "=================================="
     echo ""
-    echo "网关模式: /app/Transmission-SeedArk（经 fnOS 网关 unix socket，无 TCP 端口）"
+    echo "网关模式: /app/${TRIM_APPNAME:-Transmission-SeedArk}（经 fnOS 网关 unix socket，无 TCP 端口）"
     exit 0
 else
     echo ""

@@ -435,10 +435,12 @@ rm -rf "$STAGE_DIR" 2>/dev/null || true
 
 # ---------------------------------------------------------------- 收尾
 # 所有权归应用运行用户，否则 daemon 无法写 resume/settings.json
-if [ -n "${TRIM_UID:-}" ] && [ -n "${TRIM_GID:-}" ]; then
-    chown -R "${TRIM_UID}:${TRIM_GID}" "$NEW_DATA_DIR" 2>/dev/null || true
-else
-    chown -R package:package "$NEW_DATA_DIR" 2>/dev/null || true
+# 注意：run-as=package 时应用账号名是 appname（Transmission-SeedArk），并不存在
+# 字面名为 package 的用户，不能用 package:package 兜底（chown 会静默失败）。
+MIGRATE_UID="${TRIM_UID:-$(id -u 2>/dev/null)}"
+MIGRATE_GID="${TRIM_GID:-$(id -g 2>/dev/null)}"
+if [ -n "$MIGRATE_UID" ] && [ -n "$MIGRATE_GID" ]; then
+    chown -R "${MIGRATE_UID}:${MIGRATE_GID}" "$NEW_DATA_DIR" 2>/dev/null || true
 fi
 
 # 迁移标记：供 upgrade/install 回调与用户排查时辨认来源

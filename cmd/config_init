@@ -12,8 +12,19 @@ fi
 
 mkdir -p "$TRIM_PKGVAR"
 
-# 设置目录权限
-chown -R package:package "$TRIM_PKGVAR" 2>/dev/null || true
+# 设置目录权限：应用运行用户（run-as=package 时为 fnOS 为该应用创建的专用账号）
+_app_user="${TRIM_USERNAME:-}"
+if [ -z "$_app_user" ] || ! id -u "$_app_user" >/dev/null 2>&1; then
+    for _cand in "${TRIM_APPNAME:-Transmission-SeedArk}" "Transmission-SeedArk"; do
+        id -u "$_cand" >/dev/null 2>&1 && { _app_user="$_cand"; break; }
+    done
+fi
+if [ -z "$_app_user" ]; then
+    _app_user="$(id -un 2>/dev/null || true)"
+fi
+if [ -n "$_app_user" ]; then
+    chown -R "${_app_user}:$(id -gn "$_app_user" 2>/dev/null || echo "$_app_user")" "$TRIM_PKGVAR" 2>/dev/null || true
+fi
 
 # 检查是否已有配置
 CONFIG_DIR="${TRIM_PKGVAR}/settings.json"

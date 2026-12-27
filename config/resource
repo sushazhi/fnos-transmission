@@ -11,7 +11,7 @@
                 "name": "transmission",
                 "permission": {
                     "rw": [
-                        "transmission"
+                        "Transmission-SeedArk"
                     ]
                 }
             }

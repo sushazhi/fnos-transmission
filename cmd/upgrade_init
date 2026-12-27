@@ -66,7 +66,7 @@ echo "[1/3] 停止 ${APP_NAME} 服务..."
 STOPPED=false
 if [ -f "$MAIN_BIN" ]; then
     bash "$MAIN_BIN" stop && STOPPED=true || echo "停止命令执行失败或服务已停止"
-    rm -f "${TRIM_APPDEST}/Transmission-SeedArk.sock" 2>/dev/null || true
+    rm -f "${TRIM_APPDEST}/${TRIM_APPNAME:-Transmission-SeedArk}.sock" 2>/dev/null || true
 elif [ -f "$PID_FILE" ] && pid_is_our_daemon "$(cat "$PID_FILE" 2>/dev/null)"; then
     PID=$(cat "$PID_FILE")
     echo "停止进程 (PID: $PID)..."
@@ -104,7 +104,7 @@ fi
 # TRIM_APPDEST 指向 @appcenter（只有 app/ 内容，没有 cmd/），不能用它拼路径。
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MIGRATE_BIN="${SCRIPT_DIR}/migrate_from_transmission"
-[ -f "$MIGRATE_BIN" ] || MIGRATE_BIN="/var/apps/Transmission-SeedArk/cmd/migrate_from_transmission"
+[ -f "$MIGRATE_BIN" ] || MIGRATE_BIN="/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/migrate_from_transmission"
 # 包内 cmd/* 不带执行位（fnOS 用 sh 调起），存在即用 bash 执行
 if [ -f "$MIGRATE_BIN" ]; then
     bash "$MIGRATE_BIN" || echo "警告：旧版本数据迁移未完成（旧数据已保留），可稍后手动执行 bash ${MIGRATE_BIN}"
@@ -154,8 +154,19 @@ else
             error_exit "错误：备份数据失败，升级终止"
         fi
 
-        # 设置备份目录权限（确保可写）
-        chown -R package:package "$BACKUP_DIR" 2>/dev/null || true
+        # 设置备份目录权限（确保可写）：优先用运行用户，兼容 TRIM_USERNAME 缺失的情况
+        _app_user="${TRIM_USERNAME:-}"
+        if [ -z "$_app_user" ] || ! id -u "$_app_user" >/dev/null 2>&1; then
+            for _cand in "${TRIM_APPNAME:-Transmission-SeedArk}" "Transmission-SeedArk"; do
+                id -u "$_cand" >/dev/null 2>&1 && { _app_user="$_cand"; break; }
+            done
+        fi
+        if [ -z "$_app_user" ]; then
+            _app_user="$(id -un 2>/dev/null || true)"
+        fi
+        if [ -n "$_app_user" ]; then
+            chown -R "${_app_user}:$(id -gn "$_app_user" 2>/dev/null || echo "$_app_user")" "$BACKUP_DIR" 2>/dev/null || true
+        fi
 
         # 验证备份完整性：settings.json 必须备份，torrents/resume 有内容时必须完整
         BACKUP_OK=true

@@ -55,8 +55,8 @@ MANAGER_BIN="${BIN_DIR}/seedark"
 MANAGER_PID_FILE="${TRIM_PKGTMP}/${APP_NAME}-manager.pid"
 MANAGER_DATA_DIR="${DATA_DIR}/manager"
 # 网关 socket 与路径前缀跟 appname 保持一致（fnOS 按 appname 分配 /var/apps/{appname}）
-GATEWAY_SOCK="${TRIM_APPDEST}/Transmission-SeedArk.sock"
-GATEWAY_PREFIX="/app/Transmission-SeedArk"
+GATEWAY_SOCK="${TRIM_APPDEST}/${APP_ID}.sock"
+GATEWAY_PREFIX="/app/${APP_ID}"
 
 # MCP 专用直连端口（AI 客户端经该端口直连 /mcp，绕过统一网关；0 关闭；可被环境变量覆盖）
 MCP_PORT="${MCP_PORT:-9094}"
@@ -308,8 +308,16 @@ PUBLIC_WILDCARD = "::"
 def _owner():
     try:
         import pwd
-        pw = pwd.getpwnam("package")
-        return pw.pw_uid, pw.pw_gid
+        for name in [os.environ.get("TRIM_USERNAME"), os.environ.get("TRIM_APPNAME"),
+                     "Transmission-SeedArk"]:
+            if not name:
+                continue
+            try:
+                pw = pwd.getpwnam(name)
+                return pw.pw_uid, pw.pw_gid
+            except KeyError:
+                continue
+        return None
     except Exception:
         return None
 
@@ -702,7 +710,7 @@ EOF
             fi
         fi
         if [ -d "$SAVE_PATH" ] && { [ ! -r "$SAVE_PATH" ] || [ ! -w "$SAVE_PATH" ]; }; then
-            echo "警告：下载目录（$SAVE_PATH）没有读写权限，请前往 NAS【系统设置 - 应用 - Transmission】设置允许访问的文件夹" >> "$LOG_FILE"
+            echo "警告：下载目录（$SAVE_PATH）没有读写权限（运行账号：$(id -un 2>/dev/null || echo "?")），请前往 NAS【系统设置 - 应用 - Transmission】设置允许访问的文件夹，或打开 Transmission 面板按提示重新授权该目录；升级/包名变更后旧授权不会自动继承" >> "$LOG_FILE"
         fi
     fi
 

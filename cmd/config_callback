@@ -7,6 +7,28 @@ DATA_DIR="${TRIM_PKGVAR}"
 CONFIG_DIR="${DATA_DIR}/settings.json"
 PID_FILE="${TRIM_PKGTMP}/${APP_NAME}.pid"
 
+# 应用实际运行用户（run-as=package 时为 fnOS 为该应用创建的专用账号，默认等于 appname）。
+resolve_app_user() {
+    local cand
+    if [ -n "${TRIM_USERNAME:-}" ] && id -u "$TRIM_USERNAME" >/dev/null 2>&1; then
+        echo "$TRIM_USERNAME"
+        return 0
+    fi
+    for cand in "${TRIM_APPNAME:-Transmission-SeedArk}" "Transmission-SeedArk"; do
+        if id -u "$cand" >/dev/null 2>&1; then
+            echo "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+if APP_USER="$(resolve_app_user)"; then
+    APP_GROUP="$(id -gn "$APP_USER" 2>/dev/null || echo "$APP_USER")"
+else
+    APP_USER="$(id -un 2>/dev/null || echo package)"
+    APP_GROUP="$(id -gn "$APP_USER" 2>/dev/null || echo "$APP_USER")"
+fi
+
 # 获取脚本目录
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -106,21 +128,26 @@ fi
 mkdir -p "$DATA_DIR"
 
 # 设置目录权限
-chown -R package:package "$DATA_DIR" 2>/dev/null || true
+chown -R "$APP_USER:$APP_GROUP" "$DATA_DIR" 2>/dev/null || true
 
 # 读取现有配置或创建新配置
 if [ -f "$CONFIG_DIR" ]; then
     echo "检测到已有配置文件，保留其他设置并更新用户名、密码、端口、下载目录..."
 
     # 更新下载目录（如果提供了）前先确保目录存在（@appshare 下自动创建）。
-    # 已有目录只改顶层属主：递归 chown -R 会夺走该目录下其它用户/其它应用文件的属主。
+    # 仅对应用自己的共享目录做属主修正；用户个人目录/其它共享目录不 chown，
+    # 无权限时由用户到【系统设置 - 应用 - Transmission - 允许访问的文件夹】重新授权。
     if [ -n "$SAVE_PATH" ]; then
-        if [ -d "$SAVE_PATH" ]; then
-            chown package:package "$SAVE_PATH" 2>/dev/null || true
-        elif echo "$SAVE_PATH" | grep -qE '^/vol[0-9]+/@appshare/'; then
+        if [ ! -d "$SAVE_PATH" ] && echo "$SAVE_PATH" | grep -qE '^/vol[0-9]+/@appshare/'; then
             mkdir -p "$SAVE_PATH" 2>/dev/null || true
-            chown -R package:package "$SAVE_PATH" 2>/dev/null || true
         fi
+        case "$SAVE_PATH" in
+            /vol[0-9]*/@appshare/transmission|/vol[0-9]*/@appshare/transmission/*)
+                if [ -d "$SAVE_PATH" ]; then
+                    chown -R "$APP_USER:$APP_GROUP" "$SAVE_PATH" 2>/dev/null || true
+                fi
+                ;;
+        esac
     fi
 
     # 用 python3 安全更新 JSON（避免 sed 注入特殊字符破坏配置/密码）
@@ -272,7 +299,7 @@ EOF
     chmod 600 "$IPV6_MARKER" 2>/dev/null || true
 fi
 
-chown -R package:package "$DATA_DIR" 2>/dev/null || true
+chown -R "$APP_USER:$APP_GROUP" "$DATA_DIR" 2>/dev/null || true
 
 # 同步网关免密凭证（用户修改密码后刷新 .rpc_secret，保证代理注入的凭证与 daemon 一致）
 if [ -n "$MAIN_SCRIPT" ]; then
@@ -312,7 +339,7 @@ echo "==================================="
 echo ""
 echo "用户名: ${EFFECTIVE_USERNAME:-${RPC_USERNAME:-未修改（保留原用户名）}}"
 echo ""
-echo "网关模式: /app/Transmission-SeedArk（经 fnOS 网关 unix socket，无 TCP 端口）"
+echo "网关模式: /app/${TRIM_APPNAME:-Transmission-SeedArk}（经 fnOS 网关 unix socket，无 TCP 端口）"
 echo "RPC 服务: 127.0.0.1:${WEBUI_PORT}"
 if [ "$EFFECTIVE_IPV6_PUBLIC" = "on" ]; then
     echo "公网 IPv6 监听: 已开启（IPv6 网卡监听 51414/TCP、51414/UDP、6771/UDP，请注意安全风险）"

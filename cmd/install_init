@@ -27,7 +27,7 @@ MIGRATE_BIN="${SCRIPT_DIR}/migrate_from_transmission"
 # 兜底：若同目录下没有，再试 /var/apps/<appname>/cmd（运行期路径）
 if [ ! -f "$MIGRATE_BIN" ]; then
     APP_ROOT="$(dirname "$SCRIPT_DIR")"
-    for cand in "/var/apps/Transmission-SeedArk/cmd/migrate_from_transmission" \
+    for cand in "/var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd/migrate_from_transmission" \
                 "${APP_ROOT}/../../cmd/migrate_from_transmission"; do
         if [ -f "$cand" ]; then
             MIGRATE_BIN="$cand"
@@ -47,7 +47,7 @@ if [ -f "$MIGRATE_BIN" ]; then
         echo "旧数据迁移未完成（旧数据已原样保留，不影响安装）"
     fi
 else
-    echo "警告：未找到迁移脚本（已尝试 ${SCRIPT_DIR} 与 /var/apps/Transmission-SeedArk/cmd）" >> "$ERROR_LOG"
+    echo "警告：未找到迁移脚本（已尝试 ${SCRIPT_DIR} 与 /var/apps/${TRIM_APPNAME:-Transmission-SeedArk}/cmd）" >> "$ERROR_LOG"
     echo "旧数据迁移跳过：找不到 migrate_from_transmission"
 fi
 

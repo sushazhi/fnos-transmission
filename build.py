@@ -228,9 +228,9 @@ def package_file_stem():
     「安装文件不属于当前应用，请上传包名一致的文件」。display_name 只是界面显示名，
     不能用来命名产物。空格 / 路径分隔符等非法字符替换成 "-"。
     """
-    name = read_manifest_key("appname") or "transmission"
+    name = read_manifest_key("appname") or "Transmission-SeedArk"
     stem = re.sub(r'[\\/:*?"<>|\s]+', "-", name).strip("-")
-    return stem or "transmission"
+    return stem or "Transmission-SeedArk"
 
 
 def parse_verify_flags(argv):
