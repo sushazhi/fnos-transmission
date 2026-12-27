@@ -477,6 +477,7 @@ start_manager() {
     MCP_PORT="${MCP_PORT}" \
     SA_PLATFORM="fnos" \
     SA_DATA_DIR="${MANAGER_DATA_DIR}" \
+    TRIM_APPNAME="${APP_ID}" \
     TRIM_API_TOKEN="${TRIM_API_TOKEN}" \
     GIN_MODE="release" \
     LOG_LEVEL="warn" \
