@@ -168,18 +168,36 @@ jobs:
             build_daemon
           else
             # 复用路径：下载并校验，失败则回退重建
-            # 下载复用资产：加速源优先、直连兜底（GitHub 资源域名在 CI 之外常不可达，
-            # 这里同样按 tools/gh_mirror.py 的列表轮转，失败再回退本地编译）
-            # 镜像列表从 tools/gh_mirror.py 读取（单一事实源，不在这里再写一遍地址）
-            MIRRORS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import gh_mirror; print(' '.join(gh_mirror.MIRRORS))")
-            ASSET_DIGEST=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${TRANSMISSION_VERSION}" 2>/dev/null \
-              | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .digest // empty' || true)
-            for M in $MIRRORS ""; do
-              if [ -s out/transmission-daemon ]; then break; fi
-              if curl -fsSL --retry 2 --connect-timeout 15 -o out/transmission-daemon "${M}${BASE}/${ASSET}"; then
-                echo "Daemon reused via ${M:-direct}"
-              fi
-            done
+            # 下载复用资产：与 build.py 共用 tools/gh_mirror.py 的并发下载器。
+            # 策略是「直连优先」——GitHub 托管 runner 直连 GitHub 最快；直连探测不通/
+            # 龟速时才按 MIRRORS 轮转加速源，下载期间即按 Release API 的 SHA-256 校验。
+            ASSET_META=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${TRANSMISSION_VERSION}" 2>/dev/null \
+              | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | "\(.digest // "") \(.size // 0)"' | head -1 || true)
+            ASSET_DIGEST="${ASSET_META%% *}"
+            ASSET_SIZE="${ASSET_META##* }"
+            ASSET_DIGEST="$ASSET_DIGEST" ASSET_SIZE="$ASSET_SIZE" ASSET_URL="${BASE}/${ASSET}" \
+          python3 - <<'PYEOF'
+          import os, sys
+          sys.path.insert(0, "tools")
+          import gh_mirror
+
+          digest = os.environ.get("ASSET_DIGEST", "").strip()
+          if not digest:
+              print("Release asset has no SHA-256 digest; refusing reuse")
+              sys.exit(0)
+          ok, reason = gh_mirror.download_parallel(
+              os.environ["ASSET_URL"], "out/transmission-daemon",
+              expected_sha256=digest.removeprefix("sha256:"),
+              expected_size=int(os.environ.get("ASSET_SIZE") or 0),
+              description="transmission-daemon asset",
+              kind="none",
+              log=lambda msg: print(msg, flush=True),
+          )
+          if ok:
+              print("Daemon reused via gh_mirror (direct first)")
+          else:
+              print(f"Release asset unavailable: {reason}")
+          PYEOF
             # Release API 提供的 SHA-256 是资产身份依据；没有摘要或不匹配时拒绝复用并本地重编。
             if [ -s out/transmission-daemon ]; then
               if [ -z "$ASSET_DIGEST" ]; then
@@ -253,15 +271,30 @@ jobs:
             exit 1
           fi
           EXPECTED_SHA="${ASSET_DIGEST#sha256:}"
+          ASSET_SIZE=$(jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .size // 0' /tmp/seedark-release.json)
           echo "Downloading ${ASSET}..."
-          : > /tmp/seedark.tar.gz
-          MIRRORS=$(python3 -c "import sys; sys.path.insert(0,'tools'); import gh_mirror; print(' '.join(gh_mirror.MIRRORS))")
-          for M in $MIRRORS ""; do
-            if [ -s /tmp/seedark.tar.gz ]; then break; fi
-            if curl -fsSL --retry 2 --connect-timeout 15 -o /tmp/seedark.tar.gz "${M}https://github.com/sushazhi/SeedArk/releases/download/${TAG}/${ASSET}"; then
-              echo "SeedArk tarball via ${M:-direct}"
-            fi
-          done
+          # 与 build.py 共用 tools/gh_mirror.py 的并发下载器：直连优先（托管 runner
+          # 直连 GitHub 最快），直连探测不通/龟速时才按 MIRRORS 轮转加速源。
+          ASSET_SHA="$EXPECTED_SHA" ASSET_SIZE="$ASSET_SIZE" \
+          ASSET_URL="https://github.com/sushazhi/SeedArk/releases/download/${TAG}/${ASSET}" \
+          python3 - <<'PYEOF'
+          import os, sys
+          sys.path.insert(0, "tools")
+          import gh_mirror
+
+          ok, reason = gh_mirror.download_parallel(
+              os.environ["ASSET_URL"], "/tmp/seedark.tar.gz",
+              expected_sha256=os.environ["ASSET_SHA"],
+              expected_size=int(os.environ.get("ASSET_SIZE") or 0),
+              description="SeedArk tarball",
+              kind="none",
+              log=lambda msg: print(msg, flush=True),
+          )
+          if not ok:
+              print(f"ERROR: Failed to download SeedArk tarball: {reason}")
+              sys.exit(1)
+          print("SeedArk tarball downloaded via gh_mirror (direct first)")
+          PYEOF
           if [ ! -s /tmp/seedark.tar.gz ]; then
             echo "ERROR: Failed to download ${ASSET}"
             exit 1
