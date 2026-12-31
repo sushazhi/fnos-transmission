@@ -56,6 +56,15 @@ jobs:
             # 兼容还没有 upstream_version 字段的旧 manifest
             MANIFEST_TR="${APP_VERSION%%-*}"
           fi
+          # SeedArk 版本以 manifest 为准（与 check_upstream.py 记录的 seedark_version 同源）：
+          # 构建时按这个版本号精确下载对应 Release，不再取 releases/latest —— 否则手动发版时
+          # manifest 还记着旧版本、包里却打进了刚刚发布的最新版，月末检查会误判「SeedArk
+          # 有新版本」而重复发一版。字段缺失或格式不对直接失败，绝不退回 latest。
+          SEEDARK_VERSION=$(grep "^seedark_version = " manifest | cut -d' ' -f3 | tr -d '\r')
+          if ! echo "${SEEDARK_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: manifest 缺少合法的 seedark_version（当前值: '${SEEDARK_VERSION}'），拒绝构建"
+            exit 1
+          fi
           # Transmission 版本：workflow_dispatch 显式指定优先，否则用 manifest 的上游版本
           DISPATCH_TR="${{ inputs.transmission_version }}"
           if [ -n "${DISPATCH_TR}" ]; then
@@ -71,6 +80,7 @@ jobs:
           fi
           echo "APP_VERSION=${APP_VERSION}" >> $GITHUB_ENV
           echo "TRANSMISSION_VERSION=${TRANSMISSION_VERSION}" >> $GITHUB_ENV
+          echo "SEEDARK_VERSION=${SEEDARK_VERSION}" >> $GITHUB_ENV
           echo "IS_RELEASE_VERSION=${IS_RELEASE_VERSION}" >> $GITHUB_ENV
           # 产物文件名前缀必须取 appname（包唯一标识）：应用中心按包名匹配，
           # 文件名与包内 appname 不一致会上传失败（「安装文件不属于当前应用」）。
@@ -78,7 +88,7 @@ jobs:
             | tr -s ' \\/:*?"<>|' '-')
           PACKAGE_STEM="${PACKAGE_STEM:--}"
           echo "PACKAGE_STEM=${PACKAGE_STEM}" >> $GITHUB_ENV
-          echo "Read APP_VERSION=${APP_VERSION}, TRANSMISSION_VERSION=${TRANSMISSION_VERSION}, PACKAGE_STEM=${PACKAGE_STEM}"
+          echo "Read APP_VERSION=${APP_VERSION}, TRANSMISSION_VERSION=${TRANSMISSION_VERSION}, SEEDARK_VERSION=${SEEDARK_VERSION}, PACKAGE_STEM=${PACKAGE_STEM}"
 
       - name: Write musl static build script
         run: |
@@ -258,10 +268,17 @@ jobs:
         run: |
           ARCH="${{ matrix.arch }}"
           # 读取 Release API 元数据，并使用 GitHub 为资产提供的 SHA-256 摘要校验下载内容。
-          gh api repos/sushazhi/SeedArk/releases/latest > /tmp/seedark-release.json
-          TAG=$(jq -r '.tag_name // empty' /tmp/seedark-release.json)
-          if [ -z "$TAG" ]; then
-            echo "ERROR: Failed to resolve SeedArk latest release"
+          # 版本锁定为 manifest 的 seedark_version（见 Read version from manifest），
+          # 不再取 releases/latest：保证「manifest 记录的版本 = 包里实际打的版本」，
+          # 避免月末检查把构建时顺手抓到的新版当成未同步的上游更新再发一版。
+          TAG="v${SEEDARK_VERSION}"
+          if ! gh api "repos/sushazhi/SeedArk/releases/tags/${TAG}" > /tmp/seedark-release.json; then
+            echo "ERROR: 找不到 SeedArk Release ${TAG}（manifest seedark_version=${SEEDARK_VERSION}）"
+            exit 1
+          fi
+          RESOLVED_TAG=$(jq -r '.tag_name // empty' /tmp/seedark-release.json)
+          if [ "${RESOLVED_TAG}" != "${TAG}" ]; then
+            echo "ERROR: SeedArk Release tag 不匹配：期望 ${TAG}，实际 ${RESOLVED_TAG:-<空>}"
             exit 1
           fi
           ASSET="seedark-${TAG}-linux-${ARCH}.tar.gz"
@@ -416,6 +433,7 @@ jobs:
 
           **Version:** ${{ env.APP_VERSION }}
           **Transmission Version:** ${{ env.TRANSMISSION_VERSION }}
+          **SeedArk Version:** ${{ env.SEEDARK_VERSION }}
           **Architecture:** ${{ matrix.arch }}
           **Is Release Version:** ${{ env.IS_RELEASE_VERSION }}
 

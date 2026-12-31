@@ -1,6 +1,6 @@
 # Transmission for fnOS 🚀
 
-[![Transmission Version](https://img.shields.io/badge/Transmission-4.1.4-blue?style=flat-square)](https://github.com/transmission/transmission/releases)
+[![Transmission Version](https://img.shields.io/badge/Transmission-4.1.5-blue?style=flat-square)](https://github.com/transmission/transmission/releases)
 [![WebUI](https://img.shields.io/badge/WebUI-Go%2BReact-green?style=flat-square)](https://github.com/sushazhi/SeedArk)
 [![Platform](https://img.shields.io/badge/Platform-fnOS-green?style=flat-square)](https://www.fnnas.com/)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
@@ -135,7 +135,7 @@ python build.py --list-versions
 
 历史五段版本 `4.1.4.1.9` 只有前三段更高的号才越得过去，所以 `4.1.4-x` 更新不到它——这批设备要等上游出新版本后走 `4.1.5-1`（见上一节末尾）。
 
-**应用版本 ≠ 上游版本**：上游 Transmission 版本由脚本写进 `manifest` 的 `upstream_version`，`build.py` 和 CI 靠它拉对应版本的 daemon；SeedArk 上游版本记在 `manifest` 的 `seedark_version`，月末检查据此判断 SeedArk 是否有更新。手动发版时这两个字段要自己补，否则 `build.py` 会退回取应用版本前三段，去拉不存在的 daemon 版本。
+**应用版本 ≠ 上游版本**：上游 Transmission 版本由脚本写进 `manifest` 的 `upstream_version`，`build.py` 和 CI 靠它拉对应版本的 daemon；SeedArk 上游版本记在 `manifest` 的 `seedark_version`，月末检查据此判断 SeedArk 是否有更新，CI 构建（`build-and-release.yml`）也严格按它下载对应 SeedArk Release（不取 latest），保证记录与实际打进包的版本一致。手动发版时这两个字段要自己补，否则 `build.py` 会退回取应用版本前三段，去拉不存在的 daemon 版本。
 
 历史四/五段版本（`4.1.4.1`、`4.1.4.1.9`）只存在于旧包；四段写法 fnpack 1.3.x 不再接受，需要时只能「三段打包 + 打包后回写」（`build.py` 支持，但产物必须 `--nosign`）。
 
@@ -531,7 +531,7 @@ WebUI 检测到新版本后可以直接在界面里下载 fpk 更新包，再按
 
 | 项目 | 版本 | 用途 | 许可证 |
 |------|------|------|--------|
-| [Transmission](https://github.com/transmission/transmission) | 4.1.4 | BitTorrent 客户端核心 | [GPL-2.0](https://www.gnu.org/licenses/gpl-2.0.html) |
+| [Transmission](https://github.com/transmission/transmission) | 4.1.5 | BitTorrent 客户端核心 | [GPL-2.0](https://www.gnu.org/licenses/gpl-2.0.html) |
 | [SeedArk](https://github.com/sushazhi/SeedArk) | latest | WebUI 管理面板（Go + React 单二进制，内嵌前端，原名 trpanel） | MIT |
 
 > 📌 **许可证说明**：本应用自身代码（生命周期脚本、构建工具、配置）以 [MIT](LICENSE) 许可证发布；包内聚合分发了 **Transmission（GPL-2.0）** 的 `transmission-daemon` 二进制与 **SeedArk（MIT，原名 trpanel）** 的 WebUI。Transmission 对应源代码与构建脚本的获取方式见 [LICENSE](LICENSE) 中的「Source code offer」。
