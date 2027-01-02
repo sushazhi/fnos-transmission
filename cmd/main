@@ -477,6 +477,8 @@ start_manager() {
     # SA_PLATFORM：显式指定宿主平台为 fnOS，启用文件选择器/打开目录/更新等专属能力
     # TRIM_API_TOKEN：宿主注入的开放 API 令牌（语义路径转换用），仅透传进程环境，不落盘不打日志
     # FEEDBACK_LINKS：本应用包的分发仓库反馈入口（显示在「设置 → 关于」），由打包侧注入
+    # 连接配置：显式声明连接本包自带的 Transmission，避免回落为 SeedArk 的「未配置」占位状态
+    SA_TYPE="transmission" \
     SA_URL="http://127.0.0.1:${WEBUI_PORT}/transmission/rpc" \
     SA_USER="${RPC_USER}" \
     SA_PASS="${RPC_PASS}" \
