@@ -476,6 +476,7 @@ start_manager() {
     # SERVER_HOST/MCP_PORT：MCP 专用直连 TCP 端口（界面 API 不经 TCP 暴露，仅 /mcp）
     # SA_PLATFORM：显式指定宿主平台为 fnOS，启用文件选择器/打开目录/更新等专属能力
     # TRIM_API_TOKEN：宿主注入的开放 API 令牌（语义路径转换用），仅透传进程环境，不落盘不打日志
+    # FEEDBACK_LINKS：本应用包的分发仓库反馈入口（显示在「设置 → 关于」），由打包侧注入
     SA_URL="http://127.0.0.1:${WEBUI_PORT}/transmission/rpc" \
     SA_USER="${RPC_USER}" \
     SA_PASS="${RPC_PASS}" \
@@ -487,6 +488,7 @@ start_manager() {
     SA_DATA_DIR="${MANAGER_DATA_DIR}" \
     TRIM_APPNAME="${APP_ID}" \
     TRIM_API_TOKEN="${TRIM_API_TOKEN}" \
+    FEEDBACK_LINKS='[{"label":"飞牛应用仓库 · fnos-transmission (fpk)","labelEn":"fnOS app repo · fnos-transmission (fpk)","url":"https://github.com/sushazhi/fnos-transmission/issues"}]' \
     GIN_MODE="release" \
     LOG_LEVEL="warn" \
     GOGC="50" \
